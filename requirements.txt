@@ -1,0 +1,12 @@
+streamlit>=1.28.0
+pandas>=1.5.0
+numpy>=1.21.0
+pyreadstat>=1.1.0
+st-aggrid>=0.3.0
+streamlit-tree-select>=0.0.5
+Pillow>=9.0.0
+janitor>=0.24.0
+seaborn>=0.11.0
+matplotlib>=3.5.0
+openpyxl>=3.0.0
+
