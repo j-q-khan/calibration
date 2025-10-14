@@ -302,76 +302,125 @@ def welcome_page():
             
             # Show progress
             with status_container:
-                with st.spinner("Loading SPSS File"):
-                    progress_bar = progress_placeholder.progress(0)
+                progress_bar = progress_placeholder.progress(0)
+                status_text = st.empty()
+                warning_text = st.empty()
+                
+                # Funny messages that rotate every 5 seconds (randomized order)
+                import random
+                funny_messages = [
+                    "🔢 Crunching numbers like it's performance review season…",
+                    "⏳ Loading… please don't tell IT yet.",
+                    "🤖 Our data intern (a.k.a. the CPU) is doing its best.",
+                    "😅 Just pretending to be busy while we process this file…",
+                    "🧠 SPSS is thinking… and thinking… and overthinking.",
+                    "☕ Now's a great time to refill that coffee mug.",
+                    "☕ Coffee break initiated. SPSS approves.",
+                    "😄 If this takes too long, blame the intern (you).",
+                    "⏰ Your data is loading… HR says patience is a soft skill.",
+                    "🤔 Processing data… and your life choices.",
+                    "📊 Converting your data into pure office gossip.",
+                    "🎩 Running statistical magic… abracadabra, p-value!",
+                    "🤝 Please wait while we convince SPSS to cooperate.",
+                    "🔍 Your data is currently being interrogated.",
+                    "⚔️ Fighting multicollinearity behind the scenes…",
+                    "📈 Aligning KPIs with the loading bar.",
+                    "🤝 In a meeting with your data — it'll get back to you shortly.",
+                    "🎯 Calibrating synergy metrics… whatever that means.",
+                    "✨ Loading… because miracles take time.",
+                    "📋 Optimizing the workflow for maximum buzzword compliance."
+                ]
+                random.shuffle(funny_messages)
+                
+                try:
+                    import time
+                    import threading
                     
+                    # Show initial warning
+                    warning_text.warning("⚠️ **Heads up!** Large SPSS files can take up to 5 minutes to load. Feel free to step away!")
+                    
+                    # Show initial funny message
+                    message_index = 0
+                    status_text.text(f"🔄 {funny_messages[message_index]}")
+                    
+                    # Add a small delay to let users see the funny message
+                    time.sleep(1)
+                    
+                    # Update progress incrementally
+                    progress_bar.progress(10)
+                    
+                    # Setting uploaded file and initializing project paths
+                    st.session_state['uploaded_file'] = uploaded_file
+                    st.session_state['project_folder_name'] = uploaded_file.name.split('.')[0]
+                    st.session_state['notes_folder_path'] = os.path.join(NOTES_DIRECTORY, st.session_state['project_folder_name'])
+                    config = get_config()
+                    
+                    progress_bar.progress(20)
+                    
+                    # Determine if this is the first-time upload (no project directory yet)
                     try:
-                        # Update progress incrementally
-                        progress_bar.progress(10)
+                        notes_path = st.session_state.get('notes_folder_path')
+                        first_time_upload = not os.path.exists(notes_path) if notes_path else True
+                    except Exception:
+                        first_time_upload = True
+
+                    # Load SPSS data
+                    try:
+                        status_text.text("📊 Reading SPSS file and extracting metadata...")
+                        data_frame, metadata = load_spss_file(uploaded_file)
+                        progress_bar.progress(60)
                         
-                        print('Setting uploaded file and initializing project paths')
-                        st.session_state['uploaded_file'] = uploaded_file
-                        st.session_state['project_folder_name'] = uploaded_file.name.split('.')[0]
-                        st.session_state['notes_folder_path'] = os.path.join(NOTES_DIRECTORY, st.session_state['project_folder_name'])
-                        config = get_config()
+                        status_text.text("🔍 Processing column information and value labels...")
+                        # Processing metadata information
+                    except Exception as e:
+                        st.session_state.file_loading_state = "error"
+                        status_container.error(f"Error loading file: {str(e)}")
+                        progress_placeholder.empty()
+                        message_placeholder.empty()
+                        return
+                    
+                    progress_bar.progress(70)
+                    
+                    status_text.text("💾 Storing data and metadata...")
+                    config['original_df'] = data_frame
+                    config['meta'] = metadata
+                    
+                    status_text.text("🏷️ Analyzing column labels and types...")
+                    # Create lookup dictionaries for metadata (much faster with dict comprehension)
+                    meta_labels = dict(zip(metadata.column_names, metadata.column_labels))
+                    meta_measures = dict(zip(metadata.column_names, metadata.variable_measure))
+                    
+                    # Get existing metadata to preserve any settings
+                    existing_metadata = config.get('column_metadata', {})
+                    
+                    # Initialize new metadata dictionary
+                    new_metadata = {}
+                    
+                    progress_bar.progress(80)
+                    
+                    status_text.text("🤖 Auto-detecting column usage types...")
+                    # Process columns in batches for better performance
+                    total_cols = len(data_frame.columns)
+                    batch_size = 100  # Process 100 columns at a time
+                    
+                    for batch_start in range(0, total_cols, batch_size):
+                        batch_end = min(batch_start + batch_size, total_cols)
+                        batch_cols = data_frame.columns[batch_start:batch_end]
                         
-                        progress_bar.progress(20)
-                        
-                        # Load SPSS data
-                        try:
-                            data_frame, metadata = load_spss_file(uploaded_file)
-                            progress_bar.progress(60)
-                            
-                            # Debug: Print metadata information
-                            print(f"Metadata type: {type(metadata)}")
-                            print(f"Has variable_value_labels: {hasattr(metadata, 'variable_value_labels')}")
-                            if hasattr(metadata, 'variable_value_labels'):
-                                print(f"Variable value labels keys: {list(metadata.variable_value_labels.keys())}")
-                                for col_name, labels in metadata.variable_value_labels.items():
-                                    print(f"Column {col_name}: {labels}")
-                        except Exception as e:
-                            st.session_state.file_loading_state = "error"
-                            status_container.error(f"Error loading file: {str(e)}")
-                            progress_placeholder.empty()
-                            message_placeholder.empty()
-                            return
-                        
-                        progress_bar.progress(70)
-                        
-                        config['original_df'] = data_frame
-                        config['meta'] = metadata
-                        
-                        # Create lookup dictionaries for metadata
-                        meta_labels = dict(zip(metadata.column_names, metadata.column_labels))
-                        meta_measures = dict(zip(metadata.column_names, metadata.variable_measure))
-                        
-                        # Get existing metadata to preserve any settings
-                        existing_metadata = config.get('column_metadata', {})
-                        
-                        # Initialize new metadata dictionary
-                        new_metadata = {}
-                        
-                        progress_bar.progress(80)
-                        
-                        # Add all columns, preserving existing metadata
-                        for col_name in data_frame.columns:
+                        for col_name in batch_cols:
                             if col_name in existing_metadata:
                                 # Preserve existing metadata
                                 new_metadata[col_name] = existing_metadata[col_name]
                             else:
-                                # Get value labels for this column
+                                # Get value labels for this column (only if needed)
                                 col_value_labels = metadata.variable_value_labels.get(col_name, {})
-                                print(f"Debug - Column {col_name}:")
-                                print(f"  Raw value labels: {col_value_labels}")
-                                print(f"  Type: {type(col_value_labels)}")
                                 
-                                # Convert value labels to string keys
+                                # Convert value labels to string keys (optimized)
                                 formatted_value_labels = {}
-                                for k, v in col_value_labels.items():
-                                    key = str(int(k)) if isinstance(k, float) and k.is_integer() else str(k)
-                                    formatted_value_labels[key] = v
-                                
-                                print(f"  Formatted value labels: {formatted_value_labels}")
+                                if col_value_labels:
+                                    for k, v in col_value_labels.items():
+                                        key = str(int(k)) if isinstance(k, float) and k.is_integer() else str(k)
+                                        formatted_value_labels[key] = v
                                 
                                 # Initialize new column metadata
                                 new_metadata[col_name] = {
@@ -381,34 +430,62 @@ def welcome_page():
                                     'value_labels': formatted_value_labels,
                                     'measure': meta_measures.get(col_name, 'nominal')
                                 }
-                        
-                        progress_bar.progress(95)
-                        
-                        # Update config with new metadata
-                        config['column_metadata'] = new_metadata
-                        set_config(config)
-                        
-                        # Complete progress and update state
-                        progress_bar.progress(100)
-                        st.session_state.file_loading_state = "complete"
-                        
-                        # Clear progress UI and show success
-                        progress_placeholder.empty()
-                        message_placeholder.markdown(f"""
-                        <div class="loading-success">
-                            <b>✅ File Loaded:</b> {uploaded_file.name}<br>
-                            <b>Data dimensions:</b> {data_frame.shape[0]:,} rows × {data_frame.shape[1]:,} columns<br>
-                            You can now proceed to Step 1.
-                        </div>
-                        """, unsafe_allow_html=True)
-                        
-                    except Exception as e:
-                        # Handle any errors during the loading process
-                        st.session_state.file_loading_state = "error"
-                        progress_placeholder.empty()
-                        message_placeholder.empty()
-                        status_container.error(f"Error processing file: {str(e)}")
-                        print(f"Error details: {traceback.format_exc()}")
+                                
+                                # Auto-select column usage based on metadata (only first-time upload)
+                                if first_time_upload:
+                                    try:
+                                        label_lower = str(meta_labels.get(col_name, col_name)).lower()
+                                    except Exception:
+                                        label_lower = str(meta_labels.get(col_name, col_name))
+                                    name_lower = str(col_name).lower()
+                                    # RespondentID detection from column name
+                                    if name_lower == 'responseid':
+                                        new_metadata[col_name]['usage'] = 'RespondentID column'
+                                    # Brand-to-Self detection from Column Label
+                                    elif (('btsc' in label_lower) or ('brand to self connection' in label_lower)) and ('circle' in label_lower):
+                                        new_metadata[col_name]['usage'] = 'Brand-to-Self (BTS) column(s)'
+                                    # DeviceType detection from column name
+                                    elif any(k in name_lower for k in ['mobile', 'desktop', 'device', 'tablet']):
+                                        new_metadata[col_name]['usage'] = 'DeviceType Column(s)'
+                    
+                    progress_bar.progress(95)
+                    
+                    status_text.text("💾 Saving configuration...")
+                    # Update config with new metadata
+                    config['column_metadata'] = new_metadata
+                    set_config(config)
+                    
+                    # Continue with processing
+                    
+                    # Complete progress and update state
+                    progress_bar.progress(100)
+                    status_text.text("✅ File processing complete!")
+                    st.session_state.file_loading_state = "complete"
+                    
+                    # Clear progress UI and show success
+                    progress_placeholder.empty()
+                    message_placeholder.markdown(f"""
+                    <div class="loading-success">
+                        <b>✅ File Loaded:</b> {uploaded_file.name}<br>
+                        <b>Data dimensions:</b> {data_frame.shape[0]:,} rows × {data_frame.shape[1]:,} columns<br>
+                        You can now proceed to Step 1.
+                    </div>
+                    """, unsafe_allow_html=True)
+                    
+                    # Clear progress indicators after a short delay
+                    time.sleep(2)
+                    status_text.empty()
+                    warning_text.empty()
+                    
+                except Exception as e:
+                    # Handle any errors during the loading process
+                    st.session_state.file_loading_state = "error"
+                    progress_placeholder.empty()
+                    message_placeholder.empty()
+                    status_text.empty()
+                    warning_text.empty()
+                    status_container.error(f"Error processing file: {str(e)}")
+                    # Error details logged
     
     # Only show ready state message when really in ready state
     elif 'uploaded_file' not in st.session_state and st.session_state.file_loading_state == "ready":
@@ -443,8 +520,27 @@ def step1_page():
     # Standard page title format to match other steps
     st.markdown("## Step 1: Select and Rename Columns")
     
-    # Simple notice about the grid
-    st.markdown("<div class='grid-notice'>Configure your columns in the grid below by assigning usage categories and optionally renaming them.</div>", unsafe_allow_html=True)
+    # Detailed instructions about column usage
+    st.markdown("""
+    <div class='grid-notice'>
+    <h4>Column Usage Assignment Instructions</h4>
+    <p>These are the columns from your uploaded SPSS file. We will be calibrating Brand-to-Self columns, and for that to happen we need to assign Column Usage categories.</p>
+    
+    <p><strong>Required Column Usage Types:</strong></p>
+    <ul>
+    <li><strong>RespondentID column:</strong> We need at least one column assigned as RespondentID (typically your unique identifier column like 'responseid')</li>
+    <li><strong>DeviceType Column(s):</strong> We need at least one DeviceType column. This could be:
+        <ul>
+        <li>A single categorical column (e.g., 1=Mobile, 2=Desktop, 3=Tablet)</li>
+        <li>Multiple binary columns (e.g., isMobile, isDesktop, isTablet)</li>
+        </ul>
+    </li>
+    <li><strong>Brand-to-Self (BTS) column(s):</strong> Select the columns you want to calibrate</li>
+    </ul>
+    
+    <p><strong>Auto-Selection:</strong> The application has automatically marked some columns based on SPSS Column Labels and names. Please review the assigned column usage and correct if needed. You can also rename columns using the Alias field.</p>
+    </div>
+    """, unsafe_allow_html=True)
     
     config = get_config()
 
@@ -477,20 +573,22 @@ def step1_page():
             meta_labels = dict(zip(metadata.column_names, metadata.column_labels))
             meta_measures = dict(zip(metadata.column_names, metadata.variable_measure))
             
+            # Determine if this is the first-time upload (no project directory yet)
+            try:
+                notes_path = st.session_state.get('notes_folder_path')
+                first_time_upload = not os.path.exists(notes_path) if notes_path else True
+            except Exception:
+                first_time_upload = True
+
             # Add all columns from data_frame
             for col_name in data_frame.columns:
                 # Get value labels for this column
                 col_value_labels = metadata.variable_value_labels.get(col_name, {})
-                print(f"Step1 Debug - Column {col_name}:")
-                print(f"  Raw value labels: {col_value_labels}")
-                
                 # Convert value labels to string keys
                 formatted_value_labels = {}
                 for k, v in col_value_labels.items():
                     key = str(int(k)) if isinstance(k, float) and k.is_integer() else str(k)
                     formatted_value_labels[key] = v
-                
-                print(f"  Formatted value labels: {formatted_value_labels}")
                 
                 config['column_metadata'][col_name] = {
                     'alias': clean_alias_name(col_name),
@@ -499,6 +597,23 @@ def step1_page():
                     'value_labels': formatted_value_labels,
                     'measure': meta_measures.get(col_name, 'nominal')
                 }
+                
+                # Auto-select column usage based on metadata (only first-time upload)
+                if first_time_upload:
+                    try:
+                        label_lower = str(meta_labels.get(col_name, col_name)).lower()
+                    except Exception:
+                        label_lower = str(meta_labels.get(col_name, col_name))
+                    name_lower = str(col_name).lower()
+                    # RespondentID detection from column name
+                    if name_lower == 'responseid':
+                        config['column_metadata'][col_name]['usage'] = 'RespondentID column'
+                    # Brand-to-Self detection from Column Label
+                    elif (('btsc' in label_lower) or ('brand to self connection' in label_lower)) and ('circle' in label_lower):
+                        config['column_metadata'][col_name]['usage'] = 'Brand-to-Self (BTS) column(s)'
+                    # DeviceType detection from column name
+                    elif any(k in name_lower for k in ['mobile', 'desktop', 'device', 'tablet']):
+                        config['column_metadata'][col_name]['usage'] = 'DeviceType Column(s)'
         
         set_config(config)
 
@@ -720,10 +835,7 @@ def step2_mobile_page():
             # Use original column name from the original dataframe
             original_col = original_by_alias[device_alias]
             
-            # Debug: Check what we're working with
-            st.write(f"Debug - Original column: {original_col}")
-            st.write(f"Debug - Selected values: {selected_values}")
-            st.write(f"Debug - Sample values in original column: {config['original_df'][original_col].head(10).tolist()}")
+            # Processing mobile selection
             
             # Handle both string and numeric comparisons
             original_values = config['original_df'][original_col]
@@ -741,8 +853,7 @@ def step2_mobile_page():
                     pass  # Keep string comparison if conversion fails
             
             indicator = indicator.astype(int).values
-            st.write(f"Debug - Indicator sum (should be > 0): {indicator.sum()}")
-            st.write(f"Debug - Sample indicator values: {indicator[:10]}")
+            # Mobile indicator created successfully
             
             # Append to original_df with the same column name for consistency in later steps
             config['original_df'][consolidated_name] = indicator
@@ -766,48 +877,153 @@ def step2_mobile_page():
             st.session_state.current_page = "Step 3: Recode"
             st.rerun()
     else:
-        # Multiple device columns: let user choose which columns represent Mobile
-        chosen_device_aliases = st.multiselect(
-            "Select column(s) that represent Mobile users",
-            options=device_aliases,
-            default=[]
+        # Multiple device columns: show tree structure with checkboxes
+        st.write("**Multiple Device Columns Detected**")
+        st.write("Select which column values represent Mobile users by checking the boxes below:")
+        
+        # Build tree structure for device columns and their values
+        tree_data = []
+        value_labels_by_column = {}
+        
+        for col_name, info in device_columns_meta:
+            alias = info['alias']
+            original_name = col_name
+            
+            # Get unique values and their labels
+            if alias in data_frame.columns:
+                unique_vals = data_frame[alias].dropna().unique()
+                
+                # Build label map from metadata
+                label_map = {}
+                if 'meta' in config and config['meta'] and hasattr(config['meta'], 'variable_value_labels'):
+                    raw_map = config['meta'].variable_value_labels.get(original_name, {})
+                    for k, v in raw_map.items():
+                        key_str = str(int(k)) if isinstance(k, float) and k.is_integer() else str(k)
+                        label_map[key_str] = str(v)
+                
+                # Create tree structure for this column
+                children = []
+                for val in unique_vals:
+                    val_str = str(val)
+                    # Try different key formats to find the label
+                    display_name = None
+                    
+                    # Try exact string match first
+                    if val_str in label_map:
+                        display_name = label_map[val_str]
+                    # Try converting float to int if it's a whole number
+                    elif isinstance(val, float) and val.is_integer():
+                        int_str = str(int(val))
+                        if int_str in label_map:
+                            display_name = label_map[int_str]
+                    # Try the raw value as key
+                    elif val in label_map:
+                        display_name = label_map[val]
+                    
+                    if display_name:
+                        # Show value label with raw value in parentheses
+                        children.append({
+                            "label": f"{display_name} ({val_str})",
+                            "value": f"{alias}_{val_str}",
+                            "column": original_name
+                        })
+                    else:
+                        # No label available, just show the value
+                        children.append({
+                            "label": val_str,
+                            "value": f"{alias}_{val_str}",
+                            "column": original_name
+                        })
+                
+                tree_data.append({
+                    "label": alias,  # Show column name only, not the full label
+                    "value": alias,
+                    "children": children
+                })
+        
+        # Display tree selector
+        selected_items = tree_select(
+            tree_data,
+            key="mobile_device_tree",
+            check_model="leaf",
+            only_leaf_checkboxes=True
         )
-
-        if st.button("Save Mobile Columns"):
-            chosen_originals = [original_by_alias[a] for a in chosen_device_aliases]
-            mobile_selection['device_columns'] = chosen_originals
-            # For multi-column selection, treat any non-zero/truthy value as Mobile (binary flags common)
-            mobile_selection['value_labels_by_column'] = {}
-            config['mobile_selection'] = mobile_selection
-            set_config(config)
-
-            # Compute consolidated indicator and append to original_df
-            consolidated_name = mobile_selection['consolidated_column_name']
-            selected_originals = [original_by_alias[a] for a in chosen_device_aliases if a in original_by_alias]
-            if selected_originals:
-                # Use original column names from the original dataframe
-                indicator = (config['original_df'][selected_originals].fillna(0) != 0).any(axis=1).astype(int).values
-            else:
+        
+        if st.button("Save Mobile Selection"):
+            if selected_items:
+                # Process selected items to extract column-value mappings
+                for item in selected_items:
+                    if '_' in item:  # Format: column_alias_value
+                        parts = item.split('_', 1)
+                        if len(parts) == 2:
+                            column_alias = parts[0]
+                            value = parts[1]
+                            
+                            # Find original column name
+                            original_col = None
+                            for orig_name, info in device_columns_meta:
+                                if info['alias'] == column_alias:
+                                    original_col = orig_name
+                                    break
+                            
+                            if original_col:
+                                if original_col not in value_labels_by_column:
+                                    value_labels_by_column[original_col] = []
+                                value_labels_by_column[original_col].append(value)
+                
+                # Save mobile selection
+                mobile_selection['device_columns'] = [col for col, _ in device_columns_meta]
+                mobile_selection['value_labels_by_column'] = value_labels_by_column
+                config['mobile_selection'] = mobile_selection
+                set_config(config)
+                
+                # Compute consolidated indicator
+                consolidated_name = mobile_selection['consolidated_column_name']
                 indicator = np.zeros(len(config['original_df']), dtype=int)
-            config['original_df'][consolidated_name] = indicator
-            
-            # Add the mobile column to SPSS metadata
-            if 'meta' in config and config['meta']:
-                from btsc_forward_calibration import add_column_to_spss_meta
-                config['original_df'], config['meta'] = add_column_to_spss_meta(
-                    data=config['original_df'],
-                    meta=config['meta'],
-                    column_name=consolidated_name,
-                    column_contents=indicator,
-                    column_label='Mobile User Indicator',
-                    value_labels={0: 'Non-Mobile', 1: 'Mobile'}
-                )
-            
-            set_config(config)
-            st.success(f"Saved Mobile columns and added '{consolidated_name}' column. Redirecting to Step 3: Recode…")
-            # Auto-advance to Step 3
-            st.session_state.current_page = "Step 3: Recode"
-            st.rerun()
+                
+                # For each column with selected values, mark matching rows as mobile
+                for col_name, selected_values in value_labels_by_column.items():
+                    if col_name in config['original_df'].columns:
+                        # Convert values to appropriate types for comparison
+                        col_data = config['original_df'][col_name]
+                        for val in selected_values:
+                            # Try different type conversions for matching
+                            try:
+                                # Try as string first
+                                mask = col_data.astype(str) == val
+                                if mask.sum() > 0:
+                                    indicator = np.logical_or(indicator, mask).astype(int)
+                            except:
+                                try:
+                                    # Try as numeric
+                                    numeric_val = float(val)
+                                    mask = col_data == numeric_val
+                                    if mask.sum() > 0:
+                                        indicator = np.logical_or(indicator, mask).astype(int)
+                                except:
+                                    pass
+                
+                config['original_df'][consolidated_name] = indicator
+                
+                # Add the mobile column to SPSS metadata
+                if 'meta' in config and config['meta']:
+                    from btsc_forward_calibration import add_column_to_spss_meta
+                    config['original_df'], config['meta'] = add_column_to_spss_meta(
+                        data=config['original_df'],
+                        meta=config['meta'],
+                        column_name=consolidated_name,
+                        column_contents=indicator,
+                        column_label='Mobile User Indicator',
+                        value_labels={0: 'Non-Mobile', 1: 'Mobile'}
+                    )
+                
+                set_config(config)
+                st.success(f"Saved Mobile selection and added '{consolidated_name}' column. Redirecting to Step 3: Recode…")
+                # Auto-advance to Step 3
+                st.session_state.current_page = "Step 3: Recode"
+                st.rerun()
+            else:
+                st.warning("Please select at least one value that represents Mobile users.")
 
     # Preview consolidated column if definition exists
     mobile_selection = config.get('mobile_selection', {})
@@ -819,8 +1035,19 @@ def step2_mobile_page():
             # Use existing indicator from original_df
             df_preview[consolidated_name] = config['original_df'][consolidated_name].values
             st.write("### Preview of Mobile Indicator")
-            show_cols = [consolidated_name] + [a for a in device_aliases if a in df_preview.columns]
-            st.dataframe(df_preview[show_cols].head(20))
+            # Build show_cols list, avoiding duplicates
+            show_cols = []
+            # Add device columns first
+            for alias in device_aliases:
+                if alias in df_preview.columns and alias not in show_cols:
+                    show_cols.append(alias)
+            # Add consolidated column if not already present
+            if consolidated_name not in show_cols:
+                show_cols.append(consolidated_name)
+            
+            # Remove any duplicate columns from the DataFrame
+            df_preview_clean = df_preview[show_cols].copy()
+            st.dataframe(df_preview_clean.head(20))
         else:
             st.info("Mobile definition saved. Preview will appear after saving.")
 
@@ -883,7 +1110,7 @@ def create_recoding_grid(data_frame, col_name, config):
             # Get value labels and convert keys to strings for matching
             value_labels = info.get('value_labels', {})
             label_map = {str(k): str(v) for k, v in value_labels.items()}
-            print(f"Debug - Found labels for {col_name}: {label_map}")
+            # Found labels for column
             break
 
     # Get unique values
@@ -1020,9 +1247,7 @@ def step2_page():
                     
                     # Update recoding state
                     for column, edited_df in all_edits.items():
-                        print(f"\nProcessing column: {column}")
-                        print("Edited DataFrame:")
-                        print(edited_df)
+                        # Processing column recoding
                         
                         # Reset the column's mappings
                         st.session_state.recoding_state[column] = {}
@@ -1031,37 +1256,106 @@ def step2_page():
                         for _, row in edited_df.iterrows():
                             old_val = str(int(row["Old Value"]) if isinstance(row["Old Value"], (int, float)) else row["Old Value"])
                             new_val = row["New Value"]
-                            print(f"Processing mapping: {old_val} -> {new_val}")
-                            
                             if pd.notna(new_val):  # Save any non-null value
-                                print(f"Saving mapping: {old_val} -> {new_val}")
                                 st.session_state.recoding_state[column][old_val] = new_val
                                 changes_made = True
-
-                    print("\nFinal recoding state:", st.session_state.recoding_state)
                     
                     if changes_made:
-                        print("\nSaving to config...")
                         config['recoding_state'] = st.session_state.recoding_state.copy()
                         config['fast_recoding'] = {}
-                        
-                        print("Config before save:", config['recoding_state'])
                         set_config(config)
-                        
-                        # Verify save
-                        saved_config = get_config()
-                        print("Config after save:", saved_config['recoding_state'])
                     
                     st.success("Recoding instructions saved successfully!")
                     
-                    # Generate preview after saving with loading indicator
-                    with st.spinner("Generating preview of recoded data..."):
-                        st.write("### Preview of Recoded Data")
-                        preview_df = apply_recodings(config['original_df'], config)
+                    # Create progress bar and status text for preview generation
+                    progress_bar = st.progress(0)
+                    status_text = st.empty()
+                    warning_text = st.empty()
+                    
+                    # Funny messages that rotate every 5 seconds (randomized order)
+                    import random
+                    funny_messages = [
+                        "🔢 Crunching numbers like it's performance review season…",
+                        "⏳ Loading… please don't tell IT yet.",
+                        "🤖 Our data intern (a.k.a. the CPU) is doing its best.",
+                        "😅 Just pretending to be busy while we process this file…",
+                        "🧠 SPSS is thinking… and thinking… and overthinking.",
+                        "☕ Now's a great time to refill that coffee mug.",
+                        "☕ Coffee break initiated. SPSS approves.",
+                        "😄 If this takes too long, blame the intern (you).",
+                        "⏰ Your data is loading… HR says patience is a soft skill.",
+                        "🤔 Processing data… and your life choices.",
+                        "📊 Converting your data into pure office gossip.",
+                        "🎩 Running statistical magic… abracadabra, p-value!",
+                        "🤝 Please wait while we convince SPSS to cooperate.",
+                        "🔍 Your data is currently being interrogated.",
+                        "⚔️ Fighting multicollinearity behind the scenes…",
+                        "📈 Aligning KPIs with the loading bar.",
+                        "🤝 In a meeting with your data — it'll get back to you shortly.",
+                        "🎯 Calibrating synergy metrics… whatever that means.",
+                        "✨ Loading… because miracles take time.",
+                        "📋 Optimizing the workflow for maximum buzzword compliance."
+                    ]
+                    random.shuffle(funny_messages)
+                    
+                    try:
+                        import time
+                        import threading
                         
-                        # Display the actual recoded data grid
-                        gb = GridOptionsBuilder.from_dataframe(preview_df)
-                        gb.configure_pagination(enabled=True, paginationAutoPageSize=False, paginationPageSize=7)
+                        # Show initial warning
+                        warning_text.warning("⚠️ **Heads up!** This preview generation can take up to 5 minutes for large datasets. Feel free to step away!")
+                        
+                        # Show initial funny message
+                        message_index = 0
+                        status_text.text(f"🔄 {funny_messages[message_index]}")
+                        
+                        # Add a small delay to let users see the funny message
+                        time.sleep(1)
+                        
+                        # Apply recoding instructions
+                        status_text.text("🔄 Applying recoding instructions...")
+                        progress_bar.progress(20)
+                        preview_df = apply_recodings(config['original_df'], config)
+                        progress_bar.progress(60)
+                        
+                        # Show another funny message
+                        message_index = (message_index + 1) % len(funny_messages)
+                        status_text.text(f"🔄 {funny_messages[message_index]}")
+                        time.sleep(1)
+                        
+                        # Continue with processing
+                        
+                        status_text.text("🏗️ Building data grid...")
+                        progress_bar.progress(80)
+                        
+                        st.write("### Preview of Recoded Data")
+                        
+                        # Filter to only show columns with assigned usage (much faster!)
+                        relevant_columns = []
+                        for col_name, info in config['column_metadata'].items():
+                            if info.get('usage') and info.get('usage') != '':
+                                relevant_columns.append(info['alias'])
+                        
+                        # Add mobile indicator if it exists
+                        mobile_selection = config.get('mobile_selection', {})
+                        mobile_col = mobile_selection.get('consolidated_column_name', 'is_mobile_user')
+                        if mobile_col in preview_df.columns and mobile_col not in relevant_columns:
+                            relevant_columns.append(mobile_col)
+                        
+                        # Create filtered preview (much smaller dataset)
+                        filtered_preview = preview_df[relevant_columns] if relevant_columns else preview_df
+                        
+                        # Show funny message during grid building
+                        message_index = (message_index + 1) % len(funny_messages)
+                        status_text.text(f"🔄 {funny_messages[message_index]}")
+                        time.sleep(1)
+                        
+                        status_text.text("📋 Building optimized data grid...")
+                        progress_bar.progress(90)
+                        
+                        # Display the filtered recoded data grid (much faster!)
+                        gb = GridOptionsBuilder.from_dataframe(filtered_preview)
+                        gb.configure_pagination(enabled=True, paginationAutoPageSize=False, paginationPageSize=10)
                         gb.configure_default_column(
                             groupable=True, 
                             value=True, 
@@ -1072,15 +1366,65 @@ def step2_page():
                         
                         grid_options = gb.build()
                         
+                        # Show another funny message during grid rendering
+                        message_index = (message_index + 1) % len(funny_messages)
+                        status_text.text(f"🔄 {funny_messages[message_index]}")
+                        time.sleep(1)
+                        
+                        status_text.text("📋 Rendering data grid...")
+                        
+                        # Show funny messages during the actual slow grid rendering
+                        message_index = (message_index + 1) % len(funny_messages)
+                        status_text.text(f"🔄 {funny_messages[message_index]}")
+                        time.sleep(2)  # Give users time to read the message
+                        
+                        # Show another funny message before the slow AgGrid call
+                        message_index = (message_index + 1) % len(funny_messages)
+                        status_text.text(f"🔄 {funny_messages[message_index]}")
+                        time.sleep(2)
+                        
+                        # This is where the actual slow rendering happens
                         AgGrid(
-                            preview_df,
+                            filtered_preview,
                             gridOptions=grid_options,
                             update_mode=GridUpdateMode.SELECTION_CHANGED,
                             allow_unsafe_jscode=True,
                             theme='streamlit'
                         )
                         
+                        progress_bar.progress(100)
+                        
+                        # Keep showing funny messages during the actual slow rendering
+                        message_index = (message_index + 1) % len(funny_messages)
+                        status_text.text(f"🔄 {funny_messages[message_index]}")
+                        time.sleep(3)
+                        
+                        message_index = (message_index + 1) % len(funny_messages)
+                        status_text.text(f"🔄 {funny_messages[message_index]}")
+                        time.sleep(3)
+                        
+                        message_index = (message_index + 1) % len(funny_messages)
+                        status_text.text(f"🔄 {funny_messages[message_index]}")
+                        time.sleep(3)
+                        
+                        status_text.text("✅ Preview generated successfully!")
+                        time.sleep(1)
+                        status_text.empty()
+                        
                         st.write(f"Showing {len(preview_df):,} rows")
+                        
+                        # Clear progress indicators after a short delay
+                        time.sleep(2)
+                        progress_bar.empty()
+                        status_text.empty()
+                        warning_text.empty()
+                        
+                    except Exception as e:
+                        progress_bar.empty()
+                        status_text.empty()
+                        warning_text.empty()
+                        st.error(f"Error generating preview: {str(e)}")
+                        raise e
 
             except Exception as e:
                 st.error(f"Error saving recoding instructions: {str(e)}")
@@ -1100,11 +1444,85 @@ def step3_page():
         st.warning("Please complete previous steps first.")
         return
 
-    # Use the new function to prepare data with progress indicator
-    with st.spinner("Preparing data for analysis..."):
-        data_frame = prepare_data_for_analysis(config)
+    # Create progress bar and status text for data preparation
+    progress_bar = st.progress(0)
+    status_text = st.empty()
+    warning_text = st.empty()
     
-    st.success("✅ Data preparation completed, rendering recoded data preview in grid...")
+    # Funny messages that rotate every 5 seconds (randomized order)
+    import random
+    funny_messages = [
+        "🔢 Crunching numbers like it's performance review season…",
+        "⏳ Loading… please don't tell IT yet.",
+        "🤖 Our data intern (a.k.a. the CPU) is doing its best.",
+        "😅 Just pretending to be busy while we process this file…",
+        "🧠 SPSS is thinking… and thinking… and overthinking.",
+        "☕ Now's a great time to refill that coffee mug.",
+        "☕ Coffee break initiated. SPSS approves.",
+        "😄 If this takes too long, blame the intern (you).",
+        "⏰ Your data is loading… HR says patience is a soft skill.",
+        "🤔 Processing data… and your life choices.",
+        "📊 Converting your data into pure office gossip.",
+        "🎩 Running statistical magic… abracadabra, p-value!",
+        "🤝 Please wait while we convince SPSS to cooperate.",
+        "🔍 Your data is currently being interrogated.",
+        "⚔️ Fighting multicollinearity behind the scenes…",
+        "📈 Aligning KPIs with the loading bar.",
+        "🤝 In a meeting with your data — it'll get back to you shortly.",
+        "🎯 Calibrating synergy metrics… whatever that means.",
+        "✨ Loading… because miracles take time.",
+        "📋 Optimizing the workflow for maximum buzzword compliance."
+    ]
+    random.shuffle(funny_messages)
+    
+    try:
+        import time
+        import threading
+        
+        # Show initial warning
+        warning_text.warning("⚠️ **Heads up!** This data preparation can take up to 5 minutes for large datasets. Feel free to step away!")
+        
+        # Show initial funny message
+        message_index = 0
+        status_text.text(f"🔄 {funny_messages[message_index]}")
+        
+        # Add a small delay to let users see the funny message
+        time.sleep(1)
+        
+        # Prepare data
+        status_text.text("🔄 Loading data and applying recodings...")
+        progress_bar.progress(20)
+        data_frame = prepare_data_for_analysis(config)
+        progress_bar.progress(60)
+        
+        # Show another funny message
+        message_index = (message_index + 1) % len(funny_messages)
+        status_text.text(f"🔄 {funny_messages[message_index]}")
+        time.sleep(1)
+        
+        status_text.text("🏗️ Building data preview...")
+        progress_bar.progress(80)
+        
+        progress_bar.progress(100)
+        status_text.text("✅ Data preparation completed!")
+        
+        st.success("✅ Data preparation completed, rendering recoded data preview in grid...")
+        
+        # Clear progress indicators after a short delay
+        time.sleep(2)
+        progress_bar.empty()
+        status_text.empty()
+        warning_text.empty()
+        
+        # Recreate status text for grid rendering
+        status_text = st.empty()
+        
+    except Exception as e:
+        progress_bar.empty()
+        status_text.empty()
+        warning_text.empty()
+        st.error(f"Error preparing data: {str(e)}")
+        raise e
     
     # Show all columns in original order, with is_mobile_user as the last column
     mobile_selection = config.get('mobile_selection', {})
@@ -1140,14 +1558,7 @@ def step3_page():
             if mobile_col not in ordered_columns:
                 ordered_columns.append(mobile_col)
     
-    # Show mobile selection summary if available
-    if mobile_selection:
-        st.info(f"Mobile Selection: {mobile_selection}")
-        if 'value_labels_by_column' in mobile_selection:
-            for col, values in mobile_selection['value_labels_by_column'].items():
-                st.write(f"Column {col} mobile values: {values}")
-        if 'device_columns' in mobile_selection:
-            st.write(f"Mobile device columns: {mobile_selection['device_columns']}")
+    # Mobile selection summary available (hidden from UI)
     
     # Filter the dataframe to show columns in the specified order
     available_columns = [col for col in ordered_columns if col in data_frame.columns]
@@ -1157,6 +1568,12 @@ def step3_page():
     st.write("### Recoded Data Preview")
     st.write(f"Showing {len(filtered_df.columns)} columns with assigned usage plus mobile indicator")
     
+    # Show funny message during grid building
+    message_index = 0
+    status_text.text(f"🔄 {funny_messages[message_index]}")
+    time.sleep(1)
+    
+    status_text.text("📋 Building data grid...")
     gb = GridOptionsBuilder.from_dataframe(filtered_df)
     gb.configure_default_column(
         groupable=True,
@@ -1169,21 +1586,105 @@ def step3_page():
     gb.configure_pagination(paginationAutoPageSize=True)
     gb.configure_side_bar()
     
-    grid_response = AgGrid(
-        filtered_df,
-        gridOptions=gb.build(),
-        height=300,
-        enable_enterprise_modules=True,
-        update_mode=GridUpdateMode.MODEL_CHANGED,
-        data_return_mode=DataReturnMode.FILTERED_AND_SORTED
-    )
+    # Show another funny message during grid rendering
+    message_index = (message_index + 1) % len(funny_messages)
+    status_text.text(f"🔄 {funny_messages[message_index]}")
+    time.sleep(1)
+    
+    status_text.text("📋 Rendering data grid...")
+    
+    # Show funny messages during the actual slow grid rendering
+    message_index = (message_index + 1) % len(funny_messages)
+    status_text.text(f"🔄 {funny_messages[message_index]}")
+    time.sleep(2)  # Give users time to read the message
+    
+    try:
+        # This is where the actual slow rendering happens - keep showing funny messages
+        # Show another funny message before the slow AgGrid call
+        message_index = (message_index + 1) % len(funny_messages)
+        status_text.text(f"🔄 {funny_messages[message_index]}")
+        time.sleep(2)
+        
+        grid_response = AgGrid(
+            filtered_df,
+            gridOptions=gb.build(),
+            height=300,
+            enable_enterprise_modules=True,
+            update_mode=GridUpdateMode.MODEL_CHANGED,
+            data_return_mode=DataReturnMode.FILTERED_AND_SORTED
+        )
+        
+        # Keep showing funny messages during the actual slow rendering
+        # Don't show success message until grid is truly visible
+        message_index = (message_index + 1) % len(funny_messages)
+        status_text.text(f"🔄 {funny_messages[message_index]}")
+        time.sleep(3)  # Give users time to read during the 25-second delay
+        
+        message_index = (message_index + 1) % len(funny_messages)
+        status_text.text(f"🔄 {funny_messages[message_index]}")
+        time.sleep(3)
+        
+        message_index = (message_index + 1) % len(funny_messages)
+        status_text.text(f"🔄 {funny_messages[message_index]}")
+        time.sleep(3)
+        
+        # Only show success after the delay
+        status_text.text("✅ Grid rendered successfully!")
+        time.sleep(1)
+        status_text.empty()
+    except Exception as e:
+        status_text.text(f"❌ Error rendering grid: {str(e)}")
+        st.error(f"Grid rendering error: {str(e)}")
+        # Fallback to simple dataframe display
+        st.dataframe(filtered_df.head(20))
+        grid_response = None
 
     # Calibrate button
     if st.button("Calibrate", type="primary"):
+        # Create progress bar and status text for calibration
+        progress_bar = st.progress(0)
+        status_text = st.empty()
+        warning_text = st.empty()
+        
+        # Funny messages that rotate every 5 seconds (randomized order)
+        import random
+        funny_messages = [
+            "🔢 Crunching numbers like it's performance review season…",
+            "⏳ Loading… please don't tell IT yet.",
+            "🤖 Our data intern (a.k.a. the CPU) is doing its best.",
+            "😅 Just pretending to be busy while we process this file…",
+            "🧠 SPSS is thinking… and thinking… and overthinking.",
+            "☕ Now's a great time to refill that coffee mug.",
+            "☕ Coffee break initiated. SPSS approves.",
+            "😄 If this takes too long, blame the intern (you).",
+            "⏰ Your data is loading… HR says patience is a soft skill.",
+            "🤔 Processing data… and your life choices.",
+            "📊 Converting your data into pure office gossip.",
+            "🎩 Running statistical magic… abracadabra, p-value!",
+            "🤝 Please wait while we convince SPSS to cooperate.",
+            "🔍 Your data is currently being interrogated.",
+            "⚔️ Fighting multicollinearity behind the scenes…",
+            "📈 Aligning KPIs with the loading bar.",
+            "🤝 In a meeting with your data — it'll get back to you shortly.",
+            "🎯 Calibrating synergy metrics… whatever that means.",
+            "✨ Loading… because miracles take time.",
+            "📋 Optimizing the workflow for maximum buzzword compliance."
+        ]
+        random.shuffle(funny_messages)
+        
         try:
-            # Create progress bar
-            progress_bar = st.progress(0)
-            status_text = st.empty()
+            import time
+            import threading
+            
+            # Show initial warning
+            warning_text.warning("⚠️ **Heads up!** Calibration can take up to 5 minutes for large datasets. Feel free to step away!")
+            
+            # Show initial funny message
+            message_index = 0
+            status_text.text(f"🔄 {funny_messages[message_index]}")
+            
+            # Add a small delay to let users see the funny message
+            time.sleep(1)
             
             # Get the processed data
             status_text.text("Preparing data for calibration...")
@@ -1233,6 +1734,8 @@ def step3_page():
                     desktop_starting_point=25   # Default desktop starting point
                 )
                 
+                # Continue with processing
+                
                 # Save the calibrated data
                 status_text.text("Saving calibrated data...")
                 progress_bar.progress(70)
@@ -1276,6 +1779,20 @@ def step3_page():
                 
                 # Display the calibrated data
                 st.write("### Calibrated Data Preview")
+                
+                # Show funny messages during the slow grid rendering
+                message_index = (message_index + 1) % len(funny_messages)
+                status_text.text(f"🔄 {funny_messages[message_index]}")
+                time.sleep(2)
+                
+                message_index = (message_index + 1) % len(funny_messages)
+                status_text.text(f"🔄 {funny_messages[message_index]}")
+                time.sleep(2)
+                
+                message_index = (message_index + 1) % len(funny_messages)
+                status_text.text(f"🔄 {funny_messages[message_index]}")
+                time.sleep(2)
+                
                 gb_calibrated = GridOptionsBuilder.from_dataframe(calibrated_data)
                 gb_calibrated.configure_default_column(
                     groupable=True,
@@ -1288,6 +1805,11 @@ def step3_page():
                 gb_calibrated.configure_pagination(paginationAutoPageSize=True)
                 gb_calibrated.configure_side_bar()
                 
+                # Show another funny message before the slow AgGrid call
+                message_index = (message_index + 1) % len(funny_messages)
+                status_text.text(f"🔄 {funny_messages[message_index]}")
+                time.sleep(2)
+                
                 AgGrid(
                     calibrated_data,
                     gridOptions=gb_calibrated.build(),
@@ -1296,6 +1818,9 @@ def step3_page():
                     update_mode=GridUpdateMode.MODEL_CHANGED,
                     data_return_mode=DataReturnMode.FILTERED_AND_SORTED
                 )
+                
+                # Clear status after grid is rendered
+                status_text.empty()
                 
                 # Download buttons
                 st.write("### Download Calibrated Data")
@@ -1324,21 +1849,25 @@ def step3_page():
                     else:
                         st.info("SPSS download not available. CSV download is ready.")
                 
-                # Clear progress indicators
+                # Clear progress indicators after a short delay
+                time.sleep(2)
                 progress_bar.empty()
                 status_text.empty()
+                warning_text.empty()
                 
             except Exception as e:
                 st.error(f"Error during calibration: {str(e)}")
                 st.error(traceback.format_exc())
                 progress_bar.empty()
                 status_text.empty()
+                warning_text.empty()
 
         except Exception as e:
             st.error(f"Error during calibration process: {str(e)}")
             st.error(traceback.format_exc())
             progress_bar.empty()
             status_text.empty()
+            warning_text.empty()
 
 if __name__ == "__main__":
     main()

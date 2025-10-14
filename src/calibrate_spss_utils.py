@@ -76,10 +76,20 @@ def load_spss_file(uploaded_file) -> Tuple[pd.DataFrame, Any]:
         os.unlink(tmp_path)
         tmp_path = None
         
-        # Convert to string to avoid issues with mixed types
+        # Only convert object columns to string if they actually have mixed types
+        # This is much faster than converting all object columns
         for col in df.columns:
             if df[col].dtype == 'object':
-                df[col] = df[col].astype(str)
+                # Check if the column actually has mixed types that need conversion
+                try:
+                    # Try to convert a sample to see if there are type issues
+                    sample = df[col].dropna().head(100)
+                    if len(sample) > 0:
+                        # Only convert if there are actual type issues
+                        pd.to_numeric(sample, errors='raise')
+                except (ValueError, TypeError):
+                    # Only convert columns that actually have mixed types
+                    df[col] = df[col].astype(str)
         
         return df, meta
         

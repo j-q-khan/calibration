@@ -5,10 +5,13 @@ A comprehensive Streamlit-based application for data calibration and analysis, s
 ## Features
 
 - **Welcome Screen**: Upload SPSS (.sav) files with automatic metadata extraction and encoding handling
-- **Step 1**: Column categorization with specialized usage types:
-  - `RespondentID column`: Unique identifier columns
-  - `DeviceType Column(s)`: Device type variables for mobile/desktop detection
-  - `Brand-to-Self (BTS) column(s)`: Brand-to-self connection variables for calibration
+- **Step 1**: Intelligent column categorization with automatic detection:
+  - **Auto-Detection**: Automatically identifies RespondentID, DeviceType, and BTS columns based on SPSS metadata
+  - **Manual Override**: Review and adjust auto-detected assignments as needed
+  - **Column Usage Types**:
+    - `RespondentID column`: Unique identifier columns (auto-detected from "responseid" column names)
+    - `DeviceType Column(s)`: Device type variables for mobile/desktop/tablet detection (auto-detected from column names containing "mobile", "desktop", "device", or "tablet")
+    - `Brand-to-Self (BTS) column(s)`: Brand-to-self connection variables for calibration (auto-detected from column labels containing "btsc"/"brand to self connection" AND "circle")
 - **Step 2**: Mobile user identification and detection
 - **Step 3**: Variable recoding with value label preservation
 - **Step 4**: Advanced calibration with progress tracking and multiple download formats
@@ -49,12 +52,16 @@ streamlit run calibrate.py
 
 ### Step 1: Upload and Configure
 1. Upload your SPSS (.sav) file on the Welcome page
-2. Assign column usage categories to your variables:
-   - **RespondentID column**: Select your unique identifier column
-   - **DeviceType Column(s)**: Select columns that indicate device type (mobile/desktop)
-   - **Brand-to-Self (BTS) column(s)**: Select columns for calibration analysis
-3. Optionally rename columns using the alias functionality
-4. Save your configuration (automatically advances to Step 2)
+2. **Automatic Column Detection**: The application automatically detects and assigns column usage based on:
+   - **RespondentID column**: Auto-detected if column name is "responseid" (case-insensitive)
+   - **DeviceType Column(s)**: Auto-detected if column name contains "mobile", "desktop", "device", or "tablet" (case-insensitive)
+   - **Brand-to-Self (BTS) column(s)**: Auto-detected if column label contains ("btsc" OR "brand to self connection") AND "circle" (case-insensitive)
+3. **Manual Review and Assignment**: Review the auto-assigned columns and manually assign any remaining columns:
+   - **RespondentID column**: At least one unique identifier column required
+   - **DeviceType Column(s)**: At least one device type column required (can be single categorical or multiple binary columns)
+   - **Brand-to-Self (BTS) column(s)**: Select columns you want to calibrate
+4. Optionally rename columns using the alias functionality
+5. Save your configuration (automatically advances to Step 2)
 
 ### Step 2: Select Mobile Records
 1. **Single Device Column**: Choose which value labels represent Mobile users
@@ -97,6 +104,8 @@ streamlit run calibrate.py
 - **Metadata Integration**: Preserves all SPSS metadata in output files
 
 ### User Experience Enhancements
+- **Intelligent Auto-Detection**: Automatically identifies column types based on SPSS metadata and column names
+- **First-Time Upload Detection**: Auto-detection only occurs on initial file upload to preserve user customizations
 - **Progress Tracking**: Real-time progress bars and status updates
 - **Loading Indicators**: Visual feedback during long operations
 - **Automatic Navigation**: Seamless flow between steps
