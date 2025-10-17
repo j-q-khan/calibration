@@ -22,7 +22,21 @@ from typing import List, Dict, Tuple, Any
 
 def load_spss_file(file_path: str):
     """Load SPSS file and return DataFrame with metadata"""
-    df, meta = pyreadstat.read_sav(file_path)
+    try:
+        # Try reading with default settings first
+        df, meta = pyreadstat.read_sav(file_path)
+    except UnicodeDecodeError:
+        # If UTF-8 fails, try with different encoding options
+        try:
+            # Try with latin-1 encoding (handles most Windows files)
+            df, meta = pyreadstat.read_sav(file_path, encoding='latin-1')
+        except Exception:
+            # Try with cp1252 encoding (Windows-1252)
+            try:
+                df, meta = pyreadstat.read_sav(file_path, encoding='cp1252')
+            except Exception:
+                # Try with iso-8859-1 encoding
+                df, meta = pyreadstat.read_sav(file_path, encoding='iso-8859-1')
     return df, meta
 
 

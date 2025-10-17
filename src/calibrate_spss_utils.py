@@ -23,54 +23,30 @@ def load_spss_file(uploaded_file) -> Tuple[pd.DataFrame, Any]:
         # Reset file pointer to beginning
         uploaded_file.seek(0)
         
-        # Try multiple approaches to get the file content
-        file_bytes = None
-        
-        # Approach 1: Try getvalue() method
-        try:
-            file_bytes = uploaded_file.getvalue()
-        except Exception as e1:
-            print(f"getvalue() failed: {e1}")
-        
-        # Approach 2: Try reading as bytes with error handling
-        if file_bytes is None:
-            try:
-                uploaded_file.seek(0)
-                # Read with error handling for encoding issues
-                file_bytes = uploaded_file.read()
-            except UnicodeDecodeError as e2:
-                print(f"Unicode decode error: {e2}")
-                # Try reading with latin-1 encoding (handles any byte)
-                try:
-                    uploaded_file.seek(0)
-                    file_bytes = uploaded_file.read().encode('latin-1')
-                except Exception as e3:
-                    print(f"Latin-1 encoding failed: {e3}")
-            except Exception as e4:
-                print(f"Other read error: {e4}")
-        
-        # Approach 3: Try reading the file as a binary stream
-        if file_bytes is None:
-            try:
-                uploaded_file.seek(0)
-                # Create a binary stream
-                binary_stream = io.BytesIO()
-                for chunk in uploaded_file:
-                    binary_stream.write(chunk)
-                file_bytes = binary_stream.getvalue()
-            except Exception as e5:
-                print(f"Binary stream approach failed: {e5}")
-        
-        if file_bytes is None:
-            raise ValueError("Could not read file content with any method")
+        # Get file content as bytes (this handles encoding issues)
+        file_bytes = uploaded_file.getvalue()
         
         # Create a temporary file to store the uploaded SPSS file
         with tempfile.NamedTemporaryFile(delete=False, suffix=".sav", mode='wb') as tmp_file:
             tmp_file.write(file_bytes)
             tmp_path = tmp_file.name
 
-        # Read the SPSS file from the temporary path
-        df, meta = pyreadstat.read_sav(tmp_path)
+        # Read the SPSS file from the temporary path with encoding handling
+        try:
+            # Try reading with default settings first
+            df, meta = pyreadstat.read_sav(tmp_path)
+        except UnicodeDecodeError:
+            # If UTF-8 fails, try with different encoding options
+            try:
+                # Try with latin-1 encoding (handles most Windows files)
+                df, meta = pyreadstat.read_sav(tmp_path, encoding='latin-1')
+            except Exception:
+                # Try with cp1252 encoding (Windows-1252)
+                try:
+                    df, meta = pyreadstat.read_sav(tmp_path, encoding='cp1252')
+                except Exception:
+                    # Try with iso-8859-1 encoding
+                    df, meta = pyreadstat.read_sav(tmp_path, encoding='iso-8859-1')
         
         # Clean up the temporary file
         os.unlink(tmp_path)
