@@ -72,7 +72,7 @@ def has_simple_numeric_labels(value_labels):
     # Check if labels are just the string version of the numeric key
     for key, label in value_labels.items():
         # Strip whitespace and check if label is just the number
-        if label.strip() != str(int(key)):
+        if str(label).strip() != str(int(key)):
             return False  # Found descriptive text
     return True
 
