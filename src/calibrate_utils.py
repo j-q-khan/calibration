@@ -24,7 +24,7 @@ def initialize_configuration():
         'mobile_selection': {             # Persist user mobile selection
             'device_columns': [],         # List of device-type columns used
             'value_labels_by_column': {}, # When single/multi column, which values mean Mobile
-            'consolidated_column_name': 'isMobileUser'
+            'consolidated_column_name': 'is_mobile_user'
         }
     }
 

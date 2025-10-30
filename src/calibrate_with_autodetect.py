@@ -1582,6 +1582,11 @@ def step2_mobile_page():
     device_cols = mobile_selection.get('device_columns', [])
     if device_cols:
         consolidated_name = mobile_selection.get('consolidated_column_name', 'is_mobile_user')
+        # Backward compatibility for older configs
+        if consolidated_name not in config['original_df'].columns:
+            alt_name = 'isMobileUser' if consolidated_name == 'is_mobile_user' else 'is_mobile_user'
+            if alt_name in config['original_df'].columns:
+                consolidated_name = alt_name
         df_preview = data_frame.copy()
         if consolidated_name in config['original_df'].columns:
             # Use existing indicator from original_df
@@ -1624,6 +1629,11 @@ def step3_page():
     # Add mobile indicator if it exists
     mobile_selection = config.get('mobile_selection', {})
     mobile_col = mobile_selection.get('consolidated_column_name', 'is_mobile_user')
+    # Backward compatibility for older configs
+    if mobile_col not in config['original_df'].columns:
+        alt_name = 'isMobileUser' if mobile_col == 'is_mobile_user' else 'is_mobile_user'
+        if alt_name in config['original_df'].columns:
+            mobile_col = alt_name
     if mobile_col in config['original_df'].columns:
         usage_assigned_columns.append(mobile_col)
     
@@ -1720,7 +1730,11 @@ def step3_page():
             
             # Get mobile column
             mobile_col = mobile_selection.get('consolidated_column_name', 'is_mobile_user')
-            
+            # Backward compatibility for older configs
+            if mobile_col not in processed_data.columns:
+                alt_name = 'isMobileUser' if mobile_col == 'is_mobile_user' else 'is_mobile_user'
+                if alt_name in processed_data.columns:
+                    mobile_col = alt_name
             if mobile_col not in processed_data.columns:
                 st.error(f"Mobile column '{mobile_col}' not found in data.")
                 return
@@ -1766,6 +1780,11 @@ def step3_page():
                 
                 # Add mobile indicator column
                 mobile_col = mobile_selection.get('consolidated_column_name', 'is_mobile_user')
+                # Backward compatibility for older configs
+                if mobile_col not in calibrated_data.columns:
+                    alt_name = 'isMobileUser' if mobile_col == 'is_mobile_user' else 'is_mobile_user'
+                    if alt_name in calibrated_data.columns:
+                        mobile_col = alt_name
                 if mobile_col in calibrated_data.columns and mobile_col not in relevant_columns:
                     relevant_columns.append(mobile_col)
                 
