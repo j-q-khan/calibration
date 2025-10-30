@@ -12,7 +12,9 @@ from pandas.api.types import is_list_like
 
 def align_data_meta(data, meta):
     ''''Aligns the order of columns in the df to be identical to the ordering in the meta object'''''
-    return data[list(meta.column_names_to_labels.keys())], meta
+    # Only align columns that actually exist in the data
+    existing_columns = [col for col in meta.column_names_to_labels.keys() if col in data.columns]
+    return data[existing_columns], meta
 
 
 def add_column_to_spss_meta(data: pd.DataFrame, meta: pyreadstat.metadata_container, column_name: str, column_contents,
@@ -50,14 +52,28 @@ def save_data_to_spss(filepath: str, df: pd.DataFrame, metadata: pyreadstat.meta
                 json.dump(metadata_for_saving.notes, notes_file)
             metadata_for_saving.notes = ''
 
+    # Ensure integer-like columns are saved as integers and shown without decimals in SPSS
+    df_to_save = df.copy()
+    integer_formats: dict[str, str] = {}
+    for col in df_to_save.columns:
+        series = df_to_save[col]
+        # Convert float columns that contain only integer values to nullable Int64
+        if pd.api.types.is_float_dtype(series):
+            non_null = series.dropna()
+            if len(non_null) == 0 or (non_null == non_null.round()).all():
+                df_to_save[col] = series.round().astype('Int64')
+        # Track integer-like columns for SPSS formatting
+        if pd.api.types.is_integer_dtype(df_to_save[col]):
+            integer_formats[col] = 'F10.0'
 
     pyreadstat.write_sav(
-        df=df,
+        df=df_to_save,
         dst_path=filepath,
         column_labels=metadata_for_saving.column_labels if metadata_for_saving else None,
         variable_value_labels=metadata_for_saving.variable_value_labels if metadata_for_saving else {},
         variable_measure=metadata_for_saving.variable_measure if metadata_for_saving else None,
-        note=metadata_for_saving.notes if metadata_for_saving else []
+        note=metadata_for_saving.notes if metadata_for_saving else [],
+        variable_format=integer_formats if len(integer_formats) else None
     )
 
 

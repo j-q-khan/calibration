@@ -1,0 +1,8 @@
+{
+  "lambda_function_url": "",
+  "app_name": "BTSC Calibration Tool",
+  "error_reporting_enabled": true,
+  "timeout_seconds": 30
+}
+
+

@@ -20,6 +20,8 @@ from contextlib import nullcontext
 from datetime import datetime
 import matplotlib.ticker as mtick
 import subprocess
+import base64
+import streamlit.components.v1 as components
 
 # Suppress specific deprecation warnings
 warnings.filterwarnings('ignore', category=DeprecationWarning, module='shap')
@@ -171,6 +173,99 @@ def local_css():
     </style>
     """, unsafe_allow_html=True)
 
+def generate_exclusion_report(df, detection_results, metadata=None):
+    """Generate a report of excluded columns and their reasons"""
+    import pandas as pd
+    from btsc_group_identifier import has_simple_numeric_labels
+    
+    # Find all potential BTSC columns (q40_1_* and q50_1_* patterns)
+    potential_btsc = [col for col in df.columns if col.startswith(('q40_1_', 'q50_1_'))]
+    detected_btsc = set(detection_results.get('btsc', []))
+    
+    excluded_columns = []
+    
+    for col in potential_btsc:
+        if col not in detected_btsc:
+            # Skip empty columns entirely
+            if df[col].count() == 0:
+                continue
+                
+            reasons = []
+            
+            # Check value labels (if metadata available)
+            if metadata:
+                try:
+                    value_labels = metadata.variable_value_labels.get(col, {})
+                    if not has_simple_numeric_labels(value_labels):
+                        reasons.append("Non-numeric value labels")
+                except:
+                    pass  # Skip value label check if metadata not available
+            
+            if reasons:
+                excluded_columns.append({
+                    'column': col,
+                    'reasons': '; '.join(reasons),
+                    'missing_rate': f"{df[col].isnull().sum() / len(df):.1%}"
+                })
+    
+    return excluded_columns
+
+def auto_detect_respondent_id(df, meta):
+    """Return best-guess RespondentID column name or None.
+
+    Strategy:
+    - Prefer well-known names: responseid, response_id, respid, respondentid, respondent_id
+    - If multiple candidates, prefer exact 'responseid' match
+    - Fallback: pick column with near-unique values (>= 0.98 unique ratio) and integer-like values
+    """
+    candidate_names = {
+        'responseid', 'response_id', 'respid', 'respondentid', 'respondent_id'
+    }
+
+    # 1) Name-based detection (case-insensitive)
+    lower_to_original = {str(c).lower(): c for c in df.columns}
+    for preferred in ['responseid', 'response_id']:
+        if preferred in lower_to_original:
+            return lower_to_original[preferred]
+
+    for name in candidate_names:
+        if name in lower_to_original:
+            return lower_to_original[name]
+
+    # 2) Label-based hints
+    try:
+        labels = dict(zip(meta.column_names, meta.column_labels)) if meta else {}
+    except Exception:
+        labels = {}
+    for col, label in labels.items():
+        text = str(label).lower()
+        if any(k in text for k in ['response id', 'respondent id', 'unique number for response']):
+            return col
+
+    # 3) Fallback: uniqueness + integer-like
+    n = len(df)
+    best_col = None
+    best_ratio = 0.0
+    for col in df.columns:
+        s = df[col]
+        try:
+            nunique = s.nunique(dropna=True)
+            unique_ratio = nunique / n if n else 0
+            # integer-like if dropping NaNs, values equal to their integer cast for most rows
+            non_null = s.dropna()
+            if len(non_null) == 0:
+                continue
+            int_like_ratio = ((non_null.astype(float) == non_null.astype(float).round()).mean()
+                              if pd.api.types.is_numeric_dtype(non_null) else 0.0)
+            if unique_ratio >= 0.98 and int_like_ratio >= 0.95:
+                if unique_ratio > best_ratio:
+                    best_ratio = unique_ratio
+                    best_col = col
+        except Exception:
+            continue
+
+    return best_col
+
 def run_column_autodetection(df, meta, progress_callback=None):
     """Run automatic column detection for BTSC and Device columns"""
     try:
@@ -181,13 +276,30 @@ def run_column_autodetection(df, meta, progress_callback=None):
             progress_callback("Running automatic column detection...")
         
         # Run BTSC detection directly on DataFrame and metadata
-        btsc_results = identify_btsc_columns(df, meta, verbose=False)
+        try:
+            btsc_results = identify_btsc_columns(df, meta, verbose=False)
+        except Exception as e:
+            st.error(f"Error in BTSC detection: {str(e)}")
+            import traceback
+            st.error(f"Traceback: {traceback.format_exc()}")
+            btsc_results = []
         
         if progress_callback:
             progress_callback("Detecting device columns...")
         
         # Run Device detection directly on DataFrame and metadata
-        device_results = identify_device_columns(df, meta, verbose=False)
+        try:
+            device_results = identify_device_columns(df, meta, verbose=False)
+        except Exception as e:
+            st.error(f"Error in Device detection: {str(e)}")
+            import traceback
+            st.error(f"Traceback: {traceback.format_exc()}")
+            device_results = []
+        
+        # Debug output to understand what we're getting
+        if progress_callback:
+            progress_callback(f"BTSC detection found {len(btsc_results)} columns: {btsc_results}")
+            progress_callback(f"Device detection found {len(device_results)} columns: {device_results}")
         
         return {
             'btsc': btsc_results,
@@ -196,6 +308,8 @@ def run_column_autodetection(df, meta, progress_callback=None):
         
     except Exception as e:
         st.error(f"Error in auto-detection: {str(e)}")
+        import traceback
+        st.error(f"Traceback: {traceback.format_exc()}")
         return {'btsc': [], 'device': []}
 
 def main():
@@ -299,6 +413,232 @@ def welcome_page():
     3. Verify and adjust column assignments in Step 1
     4. Follow the streamlined process to calibrate your data
     """)
+    
+    # Expandable section about auto-detection methods
+    with st.expander("🔍 How Auto-Detection Works", expanded=False):
+        st.markdown("""
+        Our auto-detection system uses a multi-tier approach to identify the correct columns:
+        
+        ### 🎯 **BTSC (Brand-to-Self) Column Detection**
+        
+        **Primary Method - Distribution Clustering:**
+        - Analyzes statistical properties of all numeric columns
+        - Looks for columns with 80%+ values in the 0-100 range
+        - Uses clustering to group similar columns together
+        - Requires at least 2 columns per group to be considered BTSC
+        
+        **Fallback Method - Semantic Similarity:**
+        - Creates vector embeddings from column names, labels, and value labels
+        - Compares against BTSC reference patterns
+        - Groups semantically similar columns together
+        
+        **Final Fallback - Rule-Based Detection:**
+        - Identifies columns with numeric value labels only
+        - Filters out columns with high missing rates (>10%)
+        - Groups columns by common prefixes (e.g., q40_1_*, q50_1_*)
+        
+        ### 📱 **Device Type Column Detection**
+        
+        **Pattern Matching:**
+        - Searches for columns with names containing: "device", "mobile", "desktop", "tablet"
+        - Looks for value labels indicating device types
+        - Prioritizes columns with clear device-related terminology
+        
+        ### 🆔 **Response ID Column Detection**
+        
+        **Name-Based Detection:**
+        - Searches for columns with names like: "responseid", "respid", "respondentid", "response_id"
+        - Checks for uniqueness (high cardinality)
+        - Prioritizes columns that appear to be unique identifiers
+        
+        ### ⚙️ **Quality Filters Applied**
+        
+        - **Sparsity Filter:** Excludes columns with >75% missing data (extremely sparse)
+        - **Value Label Filter:** Ensures BTSC columns have only numeric value labels
+        - **Data Type Filter:** Focuses on numeric columns for BTSC detection
+        - **Cardinality Filter:** Ensures sufficient unique values for meaningful analysis
+        - **Range Filter:** Requires 80%+ of values to be in the 0-100 range
+        - **Integer Filter:** Requires 95%+ of values to be integers
+        
+        ### 📊 **Detection Confidence**
+        
+        The system provides confidence scores and will show you:
+        - Which columns were detected and why
+        - Which potential columns were excluded and the reasons
+        - Alternative suggestions if detection is uncertain
+        
+        You can always override the auto-detection results in Step 1 if needed.
+        """)
+    
+    # Detailed BTSC detection process diagram
+    with st.expander("📋 Detailed BTSC Detection Process", expanded=False):
+        st.markdown("""
+        ### Complete BTSC Auto-Detection Flow
+        
+        Here's the detailed step-by-step process our system uses to identify BTSC columns:
+        """)
+        
+        st.markdown("""
+        **INPUTS**
+        - Data: SPSS table (rows = people, columns = questions)
+        - Metadata: column labels, value labels, variable types from SPSS
+        """)
+        
+        st.code("""
+STEP 1 – Keep only numeric columns
+  WHY: BTSC scores are numbers (0–100). Text columns can't be BTSC.
+  DROPS: Free text, categorical strings, dates
+
+      ┌───────────────────────────┐
+DATA  │ 1) Numeric screen         │  → removes non-numeric
+      └──────────────┬────────────┘
+                     │
+                     ▼
+STEP 2 – Scores must look like 0–100
+  RULE: At least ~80% of non-missing values are between 0 and 100.
+  WHY: Real BTSC scales sit on 0–100; out-of-range suggests a different metric.
+
+      ┌───────────────────────────┐
+      │ 2) 0–100 scale check      │  → removes wrong-scale columns
+      └──────────────┬────────────┘
+                     │
+                     ▼
+STEP 3 – Must have "enough variety"
+  RULE: Adaptive minimum unique values (depends on dataset size).
+  WHY: Columns with only 2–3 values (e.g., 0/100) aren't usable as BTSC.
+
+      ┌───────────────────────────┐
+      │ 3) Adaptive cardinality    │  → removes near-constant / binary
+      └──────────────┬────────────┘
+                     │
+                     ▼
+STEP 4 – Should look like whole-number survey ticks
+  RULES:
+    • Integer-like ratio ≥ 0.95 (most values are whole numbers)
+    • Multiples-of-5 ratio ≤ 0.9 (avoid pure 5‑point artifacts only)
+  WHY: BTSC often has whole numbers but not only 5,10,15,…
+
+      ┌───────────────────────────┐
+      │ 4) Integer-form checks    │  → removes suspicious patterns
+      └──────────────┬────────────┘
+                     │
+                     ▼
+STEP 5 – Value labels must be numeric only
+  RULE: Labels like "1: 1, 2: 2, …" are OK. Any text (e.g., "1: Strongly agree") is NOT OK.
+  WHY: BTSC labels are purely numeric; text labels imply Likert/category, not BTSC.
+
+      ┌───────────────────────────┐
+      │ 5) Numeric labels only    │  → removes text-labeled scales
+      └──────────────┬────────────┘
+                     │
+                     ▼
+STEP 6 – Group by column family (prefix)
+  HOW: Stable prefix from names (e.g., q40_1_*, q50_1_*).
+  WHY: BTSC comes as sets (brands), not solo columns. We detect sets, not singles.
+
+      ┌───────────────────────────┐
+      │ 6) Group by prefix        │  → e.g., q40_1_*, q50_1_*
+      └──────────────┬────────────┘
+                     │
+                     ▼
+TIERED DETECTION (three chances to find valid BTSC sets)
+
+TIER 1 – Distribution clustering (primary)
+  WHAT: Build statistical fingerprints (mean, std, missing rate, hist bins, etc.),
+        standardize, cluster similar columns (AgglomerativeClustering).
+  KEEPS: Clusters with ≥ 2 cols → candidate BTSC groups.
+
+      ┌───────────────────────────────┐
+      │ 7) Distribution clustering    │
+      └──────────────┬────────────────┘
+                     │ yes (groups)
+                     ▼
+      ┌───────────────────────────┐
+      │ 8) Group sparsity check   │  (exclude group only if ≥50% of its columns
+      │                           │   are extremely sparse: >75% missing)
+      └──────────────┬────────────┘
+                     │ pass
+                     ▼
+      ┌───────────────────────────┐
+      │ 9) Accept entire group    │  (ALL members marked BTSC)
+      └───────────────────────────┘
+
+                     │ no (none)
+                     ▼
+TIER 2 – Vector similarity + clustering (fallback)
+  WHAT: Create text embeddings from name + label + value labels; filter by BTSC
+        similarity; cluster embeddings; keep clusters with ≥ 2 columns.
+
+      ┌───────────────────────────────┐
+      │ 7b) Semantic + clustering     │
+      └──────────────┬────────────────┘
+                     │ yes → sparsity check → accept whole group(s)
+                     │
+                     │ no
+                     ▼
+TIER 3 – Rule-based fallback (final)
+  WHAT: Score individual columns by simple rules; re-group by prefix; keep plausible sets.
+
+      ┌───────────────────────────────┐
+      │ 7c) Rule-based grouping       │ → sparsity check → accept whole group(s)
+      └───────────────────────────────┘
+
+OUTPUTS
+  • BTSC columns: full lists per accepted group (every member kept once the group is valid)
+  • Reasons: logs of what was kept/excluded, and why (e.g., text labels, wrong scale)
+  • Device column(s): identified separately (see below)
+        """, language="text")
+        
+        st.markdown("""
+        ### Device Column Identification (Simple)
+        """)
+        
+        st.code("""
+1) Find candidates by keywords in names/value labels (device, mobile, desktop, tablet, etc.)
+2) Build text embeddings and compare to a device reference list (cosine similarity)
+3) Return the best matches (usually a single column like devicetype)
+        """, language="text")
+        
+        st.markdown("""
+        ### Why This Matters
+        
+        - **Numeric-only + 0–100**: Matches the score nature of BTSC
+        - **Variety and integer-form checks**: Avoids "fake" scales and artifacts  
+        - **Numeric labels only**: Enforces the "no text labels" rule for BTSC
+        - **Group-first with group-level sparsity**: If a group is good, ALL its members count
+        - **Three tiers**: If the best statistical method can't decide, semantic and rules backstop it
+        """)
+    
+    # Additional information about the process
+    with st.expander("ℹ️ About the Calibration Process", expanded=False):
+        st.markdown("""
+        ### What is BTSC Calibration?
+        
+        Brand-to-Self Calibration (BTSC) is a statistical method used to adjust survey responses for systematic biases, particularly in brand affinity measurements. It helps ensure that responses are comparable across different demographic groups and device types.
+        
+        ### Why is Device Type Important?
+        
+        Different devices (mobile, desktop, tablet) can influence how users respond to surveys. Mobile users might:
+        - Give different response patterns due to screen size constraints
+        - Have different attention spans or engagement levels
+        - Use different interaction methods (touch vs. mouse)
+        
+        ### What Happens During Calibration?
+        
+        1. **Data Analysis:** The system analyzes your BTSC columns and device usage patterns
+        2. **Bias Detection:** Identifies systematic differences between device types
+        3. **Calibration Calculation:** Computes adjustment factors for each device type
+        4. **Data Adjustment:** Creates calibrated versions of your BTSC columns
+        5. **Quality Assurance:** Validates the calibration results
+        
+        ### Output Files
+        
+        After calibration, you'll receive:
+        - **Original BTSC columns:** Your unmodified data
+        - **Calibrated BTSC columns:** Adjusted for device bias (ending with _calibrated)
+        - **Device indicator:** Shows which device each respondent used
+        - **Metadata:** Preserves all original column information and labels
+        """)
 
     if uploaded_file is not None:
         # Check if this is a new file (different from the one in session state)
@@ -440,8 +780,10 @@ def welcome_page():
                         
                         for col_name in batch_cols:
                             if col_name in existing_metadata:
-                                # Preserve existing metadata
-                                new_metadata[col_name] = existing_metadata[col_name]
+                                # Preserve existing metadata but reset usage; reapply from fresh detection only
+                                preserved = dict(existing_metadata[col_name])
+                                preserved['usage'] = ''
+                                new_metadata[col_name] = preserved
                             else:
                                 # Get value labels for this column (only if needed)
                                 col_value_labels = metadata.variable_value_labels.get(col_name, {})
@@ -470,10 +812,7 @@ def welcome_page():
                                 name_lower = str(col_name).lower()
                                 
                                 # RespondentID detection (enhanced logic)
-                                if name_lower == 'responseid':
-                                    new_metadata[col_name]['usage'] = 'RespondentID column'
-                                # Check column label for "unique number for response"
-                                elif 'unique number for response' in label_lower:
+                                if name_lower == 'responseid' or 'unique number for response' in label_lower:
                                     new_metadata[col_name]['usage'] = 'RespondentID column'
                                 # Auto-detected BTSC columns
                                 elif col_name in detection_results.get('btsc', []):
@@ -481,6 +820,29 @@ def welcome_page():
                                 # Auto-detected Device columns
                                 elif col_name in detection_results.get('device', []):
                                     new_metadata[col_name]['usage'] = 'DeviceType Column(s)'
+
+                    
+                    # Apply detection results to ALL columns after batch processing
+                    # Also auto-detect RespondentID by name/structure
+                    respondent_id_col = auto_detect_respondent_id(data_frame, metadata)
+                    for col_name in data_frame.columns:
+                        if col_name in detection_results.get('btsc', []):
+                            new_metadata[col_name]['usage'] = 'Brand-to-Self (BTS) column(s)'
+                        elif col_name in detection_results.get('device', []):
+                            new_metadata[col_name]['usage'] = 'DeviceType Column(s)'
+                        elif respondent_id_col and col_name == respondent_id_col:
+                            new_metadata[col_name]['usage'] = 'RespondentID column'
+                        else:
+                            # Keep RespondentID if the name is responseid or label indicates it
+                            name_lower = str(col_name).lower()
+                            try:
+                                label_lower = str(meta_labels.get(col_name, col_name)).lower()
+                            except Exception:
+                                label_lower = str(meta_labels.get(col_name, col_name))
+                            if not (name_lower == 'responseid' or 'unique number for response' in label_lower):
+                                # Clear non-detected usages
+                                if new_metadata[col_name].get('usage') not in ['RespondentID column']:
+                                    new_metadata[col_name]['usage'] = ''
                     
                     progress_bar.progress(90)
                     
@@ -488,6 +850,14 @@ def welcome_page():
                     # Update config with new metadata
                     config['column_metadata'] = new_metadata
                     set_config(config)
+                    
+                    # Debug: Check what was actually stored
+                    stored_btsc = [col for col, info in new_metadata.items() if info.get('usage') == 'Brand-to-Self (BTS) column(s)']
+                    print(f"DEBUG: Stored BTSC columns in metadata: {stored_btsc}")
+                    print(f"DEBUG: q50_1 columns in metadata: {[col for col in stored_btsc if col.startswith('q50_1_')]}")
+                    
+                    # Generate exclusion report for user information
+                    exclusion_report = generate_exclusion_report(data_frame, detection_results, metadata)
                     
                     # Continue with processing
                     
@@ -499,17 +869,44 @@ def welcome_page():
                     device_count = len(detection_results.get('device', []))
                     respondentid_count = sum(1 for info in new_metadata.values() if info.get('usage') == 'RespondentID column')
                     
+                    # Debug: Show what columns were detected
+                    btsc_columns = detection_results.get('btsc', [])
+                    device_columns = detection_results.get('device', [])
+                    
+                    # Debug output to console
+                    print(f"DEBUG: Detection results: {detection_results}")
+                    print(f"DEBUG: BTSC columns: {btsc_columns}")
+                    print(f"DEBUG: Device columns: {device_columns}")
+                    
                     status_text.text("✅ File processing complete!")
                     st.session_state.file_loading_state = "complete"
                     
                     # Clear progress UI and show success
                     progress_placeholder.empty()
+                    
+                    # Create exclusion report message
+                    exclusion_msg = ""
+                    if exclusion_report:
+                        excluded_q50 = [item for item in exclusion_report if item['column'].startswith('q50_1_')]
+                        excluded_q40 = [item for item in exclusion_report if item['column'].startswith('q40_1_')]
+                        
+                        if excluded_q50 or excluded_q40:
+                            exclusion_msg = "<br><br><b>ℹ️ Excluded Columns:</b><br>"
+                            if excluded_q50:
+                                exclusion_msg += f"<b>q50_1 group:</b> {len(excluded_q50)} columns excluded due to high missing data<br>"
+                            if excluded_q40:
+                                exclusion_msg += f"<b>q40_1 group:</b> {len(excluded_q40)} columns excluded due to high missing data<br>"
+                            exclusion_msg += "<i>These columns have insufficient data for reliable BTSC analysis.</i>"
+                    
                     message_placeholder.markdown(f"""
                     <div class="loading-success">
                         <b>✅ File Loaded:</b> {uploaded_file.name}<br>
                         <b>Data dimensions:</b> {data_frame.shape[0]:,} rows × {data_frame.shape[1]:,} columns<br>
                         <b>Auto-detected:</b> {btsc_count} BTSC columns, {device_count} Device columns, {respondentid_count} RespondentID column<br>
-                        You can now proceed to Step 1 to verify the auto-detected assignments.
+                        <b>BTSC columns:</b> {', '.join(btsc_columns[:10])}{'...' if len(btsc_columns) > 10 else ''}<br>
+                        <b>Device columns:</b> {', '.join(device_columns[:10])}{'...' if len(device_columns) > 10 else ''}<br>
+                        {exclusion_msg}
+                        <br>You can now proceed to Step 1 to verify the auto-detected assignments.
                     </div>
                     """, unsafe_allow_html=True)
                     
@@ -576,10 +973,24 @@ def step1_page():
         <li>Multiple binary columns (e.g., isMobile, isDesktop, isTablet)</li>
         </ul>
     </li>
-    <li><strong>Brand-to-Self (BTS) column(s):</strong> Select the columns you want to calibrate</li>
+    <li><strong>Brand-to-Self (BTS) column(s):</strong> Select the columns you want to calibrate
+        <ul>
+        <li>Must be <strong>numeric</strong> (not text)</li>
+        <li>Should contain values in the <strong>0-100 range</strong></li>
+        <li>Typically represent brand affinity scores or ratings</li>
+        <li>Examples: q40_1_1, q50_1_2, brand_rating_1, etc.</li>
+        </ul>
+    </li>
     </ul>
     
     <p><strong>Auto-Selection:</strong> The application has automatically detected and marked columns based on advanced semantic analysis. Please review the assigned column usage and correct if needed. You can also rename columns using the Alias field.</p>
+    
+    <p><strong>💡 BTSC Column Quality Tips:</strong></p>
+    <ul>
+    <li><strong>Good BTSC columns:</strong> Numeric scales (0-100), whole numbers, moderate missing data (&lt;30%), good variability (5+ unique values)</li>
+    <li><strong>Avoid:</strong> Text columns, categorical variables, columns with only 1-2 unique values, columns with &gt;50% missing data</li>
+    <li><strong>Examples:</strong> Brand affinity scores, rating scales, preference scores, satisfaction ratings</li>
+    </ul>
     </div>
     """, unsafe_allow_html=True)
     
@@ -649,15 +1060,20 @@ def step1_page():
                     # RespondentID detection from column name
                     if name_lower == 'responseid':
                         config['column_metadata'][col_name]['usage'] = 'RespondentID column'
-                    # Brand-to-Self detection from Column Label
-                    elif (('btsc' in label_lower) or ('brand to self connection' in label_lower)) and ('circle' in label_lower):
-                        config['column_metadata'][col_name]['usage'] = 'Brand-to-Self (BTS) column(s)'
+                    # NOTE: Do NOT auto-assign BTSC based on label heuristics here.
+                    # BTSC assignment is handled by the robust auto-detection pipeline
+                    # during the Welcome page and stored into config['column_metadata'].
                     # DeviceType detection from column name
                     elif any(k in name_lower for k in ['mobile', 'desktop', 'device', 'tablet']):
                         config['column_metadata'][col_name]['usage'] = 'DeviceType Column(s)'
         
         set_config(config)
 
+    # Debug: Check what Step 1 is reading
+    btsc_in_config = [col for col, info in config['column_metadata'].items() if info.get('usage') == 'Brand-to-Self (BTS) column(s)']
+    print(f"DEBUG Step1: BTSC columns in config: {btsc_in_config}")
+    print(f"DEBUG Step1: q50_1 columns in config: {[col for col in btsc_in_config if col.startswith('q50_1_')]}")
+    
     # Convert metadata to DataFrame for display
     grid_df = metadata_to_df(config['column_metadata'])
     
@@ -762,15 +1178,107 @@ def step1_page():
                     st.warning("You must select the missing Column Usage type(s) before continuing to Step 2 (Select Mobile Records).")
                     return
                 
+                # Validate BTSC columns are numeric and suitable
+                btsc_validation_errors = []
+                btsc_warnings = []
+                
+                for col_name, info in config['column_metadata'].items():
+                    if info.get('usage') == 'Brand-to-Self (BTS) column(s)':
+                        # Check if column exists in data
+                        if col_name not in config['original_df'].columns:
+                            btsc_validation_errors.append(f"Column '{col_name}' not found in data")
+                            continue
+                        
+                        col_data = config['original_df'][col_name]
+                        
+                        # Check if column is numeric
+                        if not pd.api.types.is_numeric_dtype(col_data):
+                            btsc_validation_errors.append(f"Column '{col_name}' is not numeric (type: {col_data.dtype}). BTSC columns must be numeric.")
+                            continue
+                        
+                        # Get non-null values for analysis
+                        non_null_values = col_data.dropna()
+                        if len(non_null_values) == 0:
+                            btsc_warnings.append(f"Column '{col_name}' has no data (100% missing values)")
+                            continue
+                        
+                        # Check data quality and range
+                        min_val = non_null_values.min()
+                        max_val = non_null_values.max()
+                        missing_rate = col_data.isnull().sum() / len(col_data)
+                        unique_count = non_null_values.nunique()
+                        
+                        # Range validation: error for extreme out-of-range, warning for slight out-of-range
+                        if min_val < -10 or max_val > 110:
+                            btsc_validation_errors.append(
+                                f"Column '{col_name}' has extreme values outside acceptable range (min: {min_val}, max: {max_val})."
+                            )
+                        elif min_val < 0 or max_val > 100:
+                            btsc_warnings.append(
+                                f"Column '{col_name}' has values slightly outside 0-100 (min: {min_val}, max: {max_val}). Verify this is intended."
+                            )
+                        
+                        # Missing data warnings
+                        if missing_rate > 0.3:
+                            btsc_warnings.append(f"Column '{col_name}' has {missing_rate:.1%} missing data. High missing rates may affect calibration quality.")
+                        elif missing_rate > 0.1:
+                            btsc_warnings.append(f"Column '{col_name}' has {missing_rate:.1%} missing data.")
+                        
+                        # Low variability warnings
+                        if unique_count < 5:
+                            btsc_warnings.append(f"Column '{col_name}' has only {unique_count} unique values. Low variability may indicate this isn't a proper BTSC scale.")
+                        
+                        # Check for suspicious patterns
+                        if unique_count > 0:
+                            # Check if all values are the same
+                            if unique_count == 1:
+                                btsc_warnings.append(f"Column '{col_name}' has only one unique value ({non_null_values.iloc[0]}). This may not be suitable for calibration.")
+                            
+                            # Check for integer-like values (good for BTSC)
+                            if col_data.dtype in ['float64', 'float32']:
+                                integer_like_ratio = (non_null_values == non_null_values.round()).sum() / len(non_null_values)
+                                if integer_like_ratio < 0.8:
+                                    btsc_warnings.append(f"Column '{col_name}' has many decimal values ({integer_like_ratio:.1%} are whole numbers). BTSC typically uses whole number scales.")
+                
+                # Display errors (blocking)
+                if btsc_validation_errors:
+                    st.error("❌ **BTSC Column Validation Errors:**")
+                    for error in btsc_validation_errors:
+                        st.error(f"• {error}")
+                    st.warning("Please fix these issues before saving. BTSC columns must be numeric and contain values in the 0-100 range.")
+                    return
+                
+                # Display warnings (non-blocking only)
+                if btsc_warnings:
+                    st.warning("⚠️ **BTSC Column Warnings:**")
+                    for warning in btsc_warnings:
+                        st.warning(f"• {warning}")
+                
                 # Update all config references to use new column names
                 config = cleanup_config(config)
                 
                 set_config(config)
                 
-                st.success("Column settings saved successfully! Redirecting to Step 2: Select Mobile Records…")
-                # Auto-advance to Step 2
-                st.session_state.current_page = "Step 2: Select Mobile Records"
-                st.rerun()
+                # Show summary of what was saved
+                btsc_count = len([info for info in config['column_metadata'].values() if info.get('usage') == 'Brand-to-Self (BTS) column(s)'])
+                device_count = len([info for info in config['column_metadata'].values() if info.get('usage') == 'DeviceType Column(s)'])
+                respondent_count = len([info for info in config['column_metadata'].values() if info.get('usage') == 'RespondentID column'])
+                
+                st.success("✅ **Column settings saved successfully!**")
+                
+                # Show summary
+                col1, col2, col3 = st.columns(3)
+                with col1:
+                    st.metric("BTSC Columns", btsc_count)
+                with col2:
+                    st.metric("Device Columns", device_count)
+                with col3:
+                    st.metric("RespondentID Columns", respondent_count)
+                
+                if btsc_warnings:
+                    st.info(f"ℹ️ {len(btsc_warnings)} warning(s) were noted for your BTSC columns. These have been saved but you may want to review them.")
+                
+                st.info("You can proceed to Step 2: Select Mobile Records when ready.")
             else:
                 st.warning("No changes detected in the grid.")
             
@@ -1141,7 +1649,7 @@ def step3_page():
         st.metric("RespondentID Columns", len(respondentid_columns))
     
     # Calibrate button
-    if st.button("🚀 Start Calibration", type="primary"):
+    if st.button("Calibrate and Download SPSS", type="primary"):
         # Create progress bar and status text for calibration
         progress_bar = st.progress(0)
         status_text = st.empty()
@@ -1208,6 +1716,8 @@ def step3_page():
                 st.error("No Brand-to-Self (BTS) columns found. Please assign BTS columns in Step 1.")
                 return
             
+            # Skip re-validation in Step 3; Step 1 handles validation and warnings
+            
             # Get mobile column
             mobile_col = mobile_selection.get('consolidated_column_name', 'is_mobile_user')
             
@@ -1246,20 +1756,129 @@ def step3_page():
                 status_text.text("Preparing download files...")
                 progress_bar.progress(80)
                 
-                # Create CSV data
-                csv_data = calibrated_data.to_csv(index=False).encode('utf-8')
+                # Filter to only show relevant columns: usage-assigned + mobile + calibrated columns
+                relevant_columns = []
+                
+                # Add columns with assigned usage (using aliases)
+                for col_name, info in config['column_metadata'].items():
+                    if info.get('usage') and info.get('usage') != '':
+                        relevant_columns.append(info['alias'])
+                
+                # Add mobile indicator column
+                mobile_col = mobile_selection.get('consolidated_column_name', 'is_mobile_user')
+                if mobile_col in calibrated_data.columns and mobile_col not in relevant_columns:
+                    relevant_columns.append(mobile_col)
+                
+                # Add all calibrated columns (ending with _calibrated)
+                calibrated_cols = [col for col in calibrated_data.columns if col.endswith('_calibrated')]
+                for calib_col in calibrated_cols:
+                    if calib_col not in relevant_columns:
+                        relevant_columns.append(calib_col)
+                
+                # Filter the calibrated data to only show relevant columns
+                filtered_calibrated_data = calibrated_data[relevant_columns].copy() if relevant_columns else calibrated_data.copy()
+                
+                # Convert numeric columns to integers where appropriate
+                for col in filtered_calibrated_data.columns:
+                    if filtered_calibrated_data[col].dtype in ['float64', 'float32']:
+                        # Check if all non-null values are integers
+                        non_null_values = filtered_calibrated_data[col].dropna()
+                        if len(non_null_values) > 0 and (non_null_values == non_null_values.round()).all():
+                            # Convert to integer, handling NaN values
+                            filtered_calibrated_data[col] = filtered_calibrated_data[col].round().astype('Int64')
                 
                 # Create SPSS data if metadata is available
                 spss_data = None
                 if calibrated_meta:
                     try:
+                        # Create filtered metadata that matches the filtered data
+                        from copy import deepcopy
+                        filtered_meta = deepcopy(calibrated_meta)
+                        
+                        # Filter metadata to only include columns present in filtered data
+                        if hasattr(filtered_meta, 'column_names') and hasattr(filtered_meta, 'column_labels'):
+                            # Create new lists with only relevant columns, maintaining order
+                            new_column_names = []
+                            new_column_labels = []
+                            
+                            # First, add columns that exist in both metadata and filtered data
+                            for i, col_name in enumerate(filtered_meta.column_names):
+                                if col_name in filtered_calibrated_data.columns:
+                                    new_column_names.append(col_name)
+                                    if i < len(filtered_meta.column_labels):
+                                        new_column_labels.append(filtered_meta.column_labels[i])
+                                    else:
+                                        new_column_labels.append(col_name)  # fallback to column name
+                            
+                            # Then, add any columns in filtered data that might not be in metadata
+                            for col_name in filtered_calibrated_data.columns:
+                                if col_name not in new_column_names:
+                                    new_column_names.append(col_name)
+                                    # Try to get label from column_names_to_labels, otherwise use column name
+                                    if hasattr(filtered_meta, 'column_names_to_labels') and col_name in filtered_meta.column_names_to_labels:
+                                        new_column_labels.append(filtered_meta.column_names_to_labels[col_name])
+                                    else:
+                                        new_column_labels.append(col_name)
+                            
+                            # Update metadata
+                            filtered_meta.column_names = new_column_names
+                            filtered_meta.column_labels = new_column_labels
+                            filtered_meta.number_columns = len(new_column_names)
+                            
+                            # Update column_names_to_labels mapping
+                            if hasattr(filtered_meta, 'column_names_to_labels'):
+                                filtered_meta.column_names_to_labels = {
+                                    name: label for name, label in filtered_meta.column_names_to_labels.items()
+                                    if name in filtered_calibrated_data.columns
+                                }
+                                # Ensure all columns in filtered data have entries in column_names_to_labels
+                                for col_name in filtered_calibrated_data.columns:
+                                    if col_name not in filtered_meta.column_names_to_labels:
+                                        filtered_meta.column_names_to_labels[col_name] = col_name
+                            
+                            # Filter other metadata dictionaries to match filtered columns
+                            metadata_dicts = [
+                                'variable_value_labels', 'original_variable_types', 'readstat_variable_types',
+                                'variable_alignment', 'variable_display_width', 'variable_measure', 'variable_storage_width'
+                            ]
+                            
+                            for dict_name in metadata_dicts:
+                                if hasattr(filtered_meta, dict_name):
+                                    original_dict = getattr(filtered_meta, dict_name)
+                                    if isinstance(original_dict, dict):
+                                        filtered_dict = {
+                                            name: value for name, value in original_dict.items()
+                                            if name in filtered_calibrated_data.columns
+                                        }
+                                        setattr(filtered_meta, dict_name, filtered_dict)
+                        
                         # Create temporary SPSS file
                         with tempfile.NamedTemporaryFile(suffix='.sav', delete=False) as tmp_file:
                             temp_spss_path = tmp_file.name
                         
-                        # Save as SPSS file
+                        # Convert numeric columns to integers for SPSS as well
+                        spss_data_for_save = filtered_calibrated_data.copy()
+                        for col in spss_data_for_save.columns:
+                            if spss_data_for_save[col].dtype in ['float64', 'float32']:
+                                # Check if all non-null values are integers
+                                non_null_values = spss_data_for_save[col].dropna()
+                                if len(non_null_values) > 0 and (non_null_values == non_null_values.round()).all():
+                                    # Convert to integer, handling NaN values
+                                    spss_data_for_save[col] = spss_data_for_save[col].round().astype('Int64')
+                        
+                        # Validate that metadata matches data before saving
+                        if len(filtered_meta.column_names) != len(filtered_calibrated_data.columns):
+                            st.warning(f"Metadata mismatch: {len(filtered_meta.column_names)} metadata columns vs {len(filtered_calibrated_data.columns)} data columns")
+                            st.info(f"Data columns: {list(filtered_calibrated_data.columns)}")
+                            st.info(f"Metadata columns: {filtered_meta.column_names}")
+                            # Force alignment by recreating metadata from data
+                            filtered_meta.column_names = list(filtered_calibrated_data.columns)
+                            filtered_meta.column_labels = [filtered_meta.column_names_to_labels.get(col, col) for col in filtered_calibrated_data.columns]
+                            filtered_meta.number_columns = len(filtered_calibrated_data.columns)
+                        
+                        # Save as SPSS file using filtered data and filtered metadata
                         from btsc_forward_calibration import save_data_to_spss
-                        save_data_to_spss(temp_spss_path, calibrated_data, calibrated_meta)
+                        save_data_to_spss(temp_spss_path, spss_data_for_save, filtered_meta)
                         
                         # Read the file and create download
                         with open(temp_spss_path, 'rb') as f:
@@ -1277,105 +1896,86 @@ def step3_page():
                 
                 st.success("✅ Calibration completed successfully!")
                 
-                # Display the calibrated data
-                st.write("### Calibrated Data Preview")
-                
-                # Filter to only show relevant columns: usage-assigned + mobile + calibrated columns
-                relevant_columns = []
-                
-                # Add columns with assigned usage (using aliases)
-                for col_name, info in config['column_metadata'].items():
-                    if info.get('usage') and info.get('usage') != '':
-                        relevant_columns.append(info['alias'])
-                
-                # Add mobile indicator column
-                mobile_col = mobile_selection.get('consolidated_column_name', 'is_mobile_user')
-                if mobile_col in calibrated_data.columns and mobile_col not in relevant_columns:
-                    relevant_columns.append(mobile_col)
-                
-                # Filter the calibrated data to only show relevant columns
-                filtered_calibrated_data = calibrated_data[relevant_columns] if relevant_columns else calibrated_data
-                
-                st.write(f"Showing {len(filtered_calibrated_data.columns)} relevant columns: usage-assigned, mobile indicator, and calibrated columns")
-                
-                # Show funny messages during the slow grid rendering
-                message_index = (message_index + 1) % len(funny_messages)
-                status_text.text(f"🔄 {funny_messages[message_index]}")
-                time.sleep(2)
-                
-                message_index = (message_index + 1) % len(funny_messages)
-                status_text.text(f"🔄 {funny_messages[message_index]}")
-                time.sleep(2)
-                
-                message_index = (message_index + 1) % len(funny_messages)
-                status_text.text(f"🔄 {funny_messages[message_index]}")
-                time.sleep(2)
-                
-                gb_calibrated = GridOptionsBuilder.from_dataframe(filtered_calibrated_data)
-                gb_calibrated.configure_default_column(
-                    groupable=True,
-                    value=True,
-                    enableRowGroup=True,
-                    aggFunc='sum',
-                    editable=False
-                )
-                gb_calibrated.configure_grid_options(domLayout='normal')
-                gb_calibrated.configure_pagination(paginationAutoPageSize=True)
-                gb_calibrated.configure_side_bar()
-                
-                # Show another funny message before the slow AgGrid call
-                message_index = (message_index + 1) % len(funny_messages)
-                status_text.text(f"🔄 {funny_messages[message_index]}")
-                time.sleep(2)
-                
-                AgGrid(
-                    filtered_calibrated_data,
-                    gridOptions=gb_calibrated.build(),
-                    height=300,
-                    enable_enterprise_modules=True,
-                    update_mode=GridUpdateMode.MODEL_CHANGED,
-                    data_return_mode=DataReturnMode.FILTERED_AND_SORTED
-                )
-                
-                # Clear status after grid is rendered
+                # Clear status
                 status_text.empty()
+                progress_bar.empty()
+                warning_text.empty()
                 
-                # Download buttons
-                st.write("### Download Calibrated Data")
-                col1, col2 = st.columns(2)
-                
+                # Show summary information
+                st.write("### Calibration Summary")
+                col1, col2, col3 = st.columns(3)
                 with col1:
-                    # CSV download
-                    st.download_button(
-                        label="💾 Download Calibrated Data (CSV)",
-                        data=csv_data,
-                        file_name="calibrated_data.csv",
-                        mime="text/csv",
-                        help="Download your calibrated dataset as CSV"
-                    )
-                
+                    st.metric("Total Rows", f"{len(filtered_calibrated_data):,}")
                 with col2:
-                    # SPSS download (if available)
-                    if spss_data:
+                    st.metric("Relevant Columns", len(filtered_calibrated_data.columns))
+                with col3:
+                    calibrated_cols_count = len([col for col in filtered_calibrated_data.columns if col.endswith('_calibrated')])
+                    st.metric("Calibrated Columns", calibrated_cols_count)
+                
+                st.info(f"📊 **Data includes:** Usage-assigned columns, mobile indicator, and {calibrated_cols_count} calibrated columns added by the calibration process.")
+                
+                # Auto-trigger SPSS download (no second click required)
+                if spss_data:
+                    st.info("📥 Starting SPSS download…")
+                    b64_data = base64.b64encode(spss_data).decode()
+                    # Use components.html to execute JS (Streamlit allows JS inside components)
+                    auto_dl_html = f"""
+                    <html>
+                    <body>
+                      <a id=\"dl\" href=\"data:application/octet-stream;base64,{b64_data}\" download=\"calibrated_data.sav\"></a>
+                      <script>
+                        try {{
+                          document.getElementById('dl').click();
+                        }} catch (e) {{
+                          console.error('Auto-download failed', e);
+                        }}
+                      </script>
+                    </body>
+                    </html>
+                    """
+                    try:
+                        components.html(auto_dl_html, height=0)
+                    except Exception:
+                        # Fallback to visible download button if component fails
                         st.download_button(
                             label="📊 Download Calibrated Data (SPSS)",
                             data=spss_data,
                             file_name="calibrated_data.sav",
-                            mime="application/octet-stream",
-                            help="Download your calibrated dataset as SPSS file with all metadata"
+                            mime="application/octet-stream"
                         )
-                    else:
-                        st.info("SPSS download not available. CSV download is ready.")
+                else:
+                    st.info("SPSS download not available.")
                 
-                # Clear progress indicators after a short delay
-                time.sleep(2)
+                
+            except ValueError as e:
+                if "could not convert" in str(e).lower() or "invalid literal" in str(e).lower():
+                    st.error("❌ **Data Type Error:**")
+                    st.error("The calibration failed because some BTSC columns contain non-numeric data.")
+                    st.error("Please check that all BTSC columns contain only numbers (0-100 range).")
+                    st.error(f"Technical details: {str(e)}")
+                elif "division by zero" in str(e).lower():
+                    st.error("❌ **Mathematical Error:**")
+                    st.error("The calibration failed due to a division by zero error.")
+                    st.error("This usually happens when a column has no valid data or all values are the same.")
+                    st.error(f"Technical details: {str(e)}")
+                else:
+                    st.error(f"❌ **Validation Error:** {str(e)}")
                 progress_bar.empty()
                 status_text.empty()
                 warning_text.empty()
-                
+            except KeyError as e:
+                st.error("❌ **Column Error:**")
+                st.error(f"Required column not found: {str(e)}")
+                st.error("Please ensure all selected BTSC and mobile columns exist in the data.")
+                progress_bar.empty()
+                status_text.empty()
+                warning_text.empty()
             except Exception as e:
-                st.error(f"Error during calibration: {str(e)}")
-                st.error(traceback.format_exc())
+                st.error("❌ **Unexpected Error During Calibration:**")
+                st.error(f"Error: {str(e)}")
+                st.error("Please check your data and try again. If the problem persists, contact support.")
+                with st.expander("Technical Details", expanded=False):
+                    st.code(traceback.format_exc())
                 progress_bar.empty()
                 status_text.empty()
                 warning_text.empty()

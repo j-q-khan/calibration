@@ -66,6 +66,38 @@ def filter_range(df, columns):
     return valid
 
 
+def filter_missing_rate(df, columns, max_missing_rate=0.10):
+    """Filter out columns with high missing data rate (>10% by default)"""
+    filtered = []
+    for col in columns:
+        missing_rate = df[col].isna().sum() / len(df)
+        if missing_rate < max_missing_rate:
+            filtered.append(col)
+    return filtered
+
+
+def has_simple_numeric_labels(value_labels):
+    """Check if value labels are simple numeric strings (no descriptive text)"""
+    if not value_labels:
+        return True
+    
+    for key, label in value_labels.items():
+        # Check if the label is just the numeric key as a string
+        if str(label).strip() != str(int(key)):
+            return False
+    return True
+
+
+def filter_value_labels(df, columns, meta):
+    """Filter out columns with descriptive text in value labels"""
+    filtered = []
+    for col in columns:
+        value_labels = meta.variable_value_labels.get(col, {}) if hasattr(meta, 'variable_value_labels') else {}
+        if has_simple_numeric_labels(value_labels):
+            filtered.append(col)
+    return filtered
+
+
 def filter_device_candidates(df, meta, columns):
     """Filter columns that might be device-related based on value labels and column names"""
     device_keywords = ['device', 'cell', 'phone', 'cellphone', 'mobile', 'tablet', 'desktop', 'laptop']
@@ -82,7 +114,8 @@ def filter_device_candidates(df, meta, columns):
         # Check value labels for device keywords
         if hasattr(meta, 'variable_value_labels') and col in meta.variable_value_labels:
             value_labels = meta.variable_value_labels[col]
-            value_labels_text = ' '.join(str(v).lower() for v in value_labels.values())
+            # Filter out None values and convert to strings
+            value_labels_text = ' '.join(str(v).lower() for v in value_labels.values() if v is not None)
             if any(keyword in value_labels_text for keyword in device_keywords):
                 is_candidate = True
         
@@ -192,10 +225,12 @@ def create_embeddings(model, columns_info, include_value_labels=False):
     for group_id, group_data in columns_info.items():
         col = group_data['columns'][0]  # Representative column
         text_parts = [col]
-        if group_data.get('label'):
-            text_parts.append(group_data['label'])
+        if group_data.get('label') and group_data.get('label') is not None:
+            text_parts.append(str(group_data['label']))
         if include_value_labels and group_data.get('value_labels'):
-            text_parts.extend(group_data['value_labels'].values())
+            # Filter out None values and convert to strings
+            value_labels = [str(v) for v in group_data['value_labels'].values() if v is not None]
+            text_parts.extend(value_labels)
         texts.append(' '.join(text_parts))
     
     embeddings = model.encode(texts)
@@ -214,20 +249,24 @@ def create_device_reference_embedding(model):
     return model.encode([reference_text])[0]
 
 
-def find_best_matching_groups(group_embeddings, reference_embedding, groups):
-    """Find groups with highest similarity to BTSC reference"""
+def find_best_matching_groups(group_embeddings, reference_embedding, groups, similarity_threshold=0.05):
+    """Find groups with similarity above threshold to BTSC reference"""
     # Calculate similarities
     similarities = cosine_similarity(group_embeddings, [reference_embedding]).flatten()
     
-    # Find the highest similarity score
-    max_similarity = similarities.max()
-    
-    # Get all groups with the highest score
-    best_indices = [i for i, sim in enumerate(similarities) if sim == max_similarity]
-    
-    # Get group IDs
+    # Find groups above threshold
     group_ids = list(groups.keys())
-    best_groups = [group_ids[i] for i in best_indices]
+    above_threshold_indices = [i for i, sim in enumerate(similarities) if sim >= similarity_threshold]
+    
+    if above_threshold_indices:
+        # Return all groups above threshold
+        best_groups = [group_ids[i] for i in above_threshold_indices]
+        max_similarity = similarities[above_threshold_indices].max()
+    else:
+        # If no groups above threshold, return the highest scoring group
+        max_similarity = similarities.max()
+        best_indices = [i for i, sim in enumerate(similarities) if sim == max_similarity]
+        best_groups = [group_ids[i] for i in best_indices]
     
     return best_groups, max_similarity
 
@@ -269,12 +308,15 @@ def identify_device_columns(df, meta, verbose=True):
         
         # Add column label
         if hasattr(meta, 'column_names_to_labels') and col in meta.column_names_to_labels:
-            text_parts.append(meta.column_names_to_labels[col])
+            label = meta.column_names_to_labels[col]
+            if label is not None:
+                text_parts.append(str(label))
         
         # Add value labels (important for device columns)
         if hasattr(meta, 'variable_value_labels') and col in meta.variable_value_labels:
             value_labels = meta.variable_value_labels[col]
-            text_parts.extend([f"{k}: {v}" for k, v in value_labels.items()])
+            # Filter out None values and convert to strings
+            text_parts.extend([f"{k}: {v}" for k, v in value_labels.items() if v is not None])
         
         texts.append(' '.join(text_parts))
     
@@ -342,12 +384,32 @@ def identify_btsc_columns(df, meta, verbose=True):
     if verbose:
         print(f"After filter (range 0-100, max=100): {len(columns)} columns (took {step_time:.2f}s)")
     
+    # Step 5: Skip individual sparsity filter - will filter groups later
+    step_start = time.time()
+    step_time = time.time() - step_start
+    if verbose:
+        print(f"Skipping individual sparsity filter - will filter groups after grouping (took {step_time:.2f}s)")
+    
+    # Step 6: Filter by value labels (only simple numeric)
+    step_start = time.time()
+    columns_before_labels = columns.copy()
+    columns = filter_value_labels(df, columns, meta)
+    step_time = time.time() - step_start
+    if verbose:
+        print(f"After filter (simple numeric value labels): {len(columns)} columns (took {step_time:.2f}s)")
+        if len(columns) < len(columns_before_labels):
+            excluded_labels = set(columns_before_labels) - set(columns)
+            print(f"  Excluded columns with descriptive value labels: {list(excluded_labels)[:10]}{'...' if len(excluded_labels) > 10 else ''}")
+    
     if not columns:
         if verbose:
             print("No columns passed filters")
         return []
     
-    # Step 5: Check for single column (stacked data)
+    if verbose:
+        print(f"Columns proceeding to grouping: {columns[:10]}{'...' if len(columns) > 10 else ''}")
+    
+    # Step 7: Check for single column (stacked data)
     step_start = time.time()
     single_col, reason = check_single_column(columns)
     step_time = time.time() - step_start
@@ -356,7 +418,7 @@ def identify_btsc_columns(df, meta, verbose=True):
             print(f"Single column detected: {single_col[0]} (reason: {reason}) (took {step_time:.2f}s)")
         return single_col
     
-    # Step 6: Group columns by prefix
+    # Step 8: Group columns by prefix
     step_start = time.time()
     groups = group_columns_by_prefix(df, columns)
     step_time = time.time() - step_start
@@ -364,6 +426,30 @@ def identify_btsc_columns(df, meta, verbose=True):
         print(f"Grouped into {len(groups)} groups (took {step_time:.2f}s)")
         for gid, gdata in groups.items():
             print(f"  {gid}: {gdata['columns']} (prefix: '{gdata['prefix']}')")
+    
+    # Step 8.5: Filter groups by average sparsity (exclude groups where >75% of columns are extremely sparse)
+    step_start = time.time()
+    filtered_groups = {}
+    for gid, gdata in groups.items():
+        group_columns = gdata['columns']
+        # Calculate average missing rate for the group
+        missing_rates = [df[col].isna().sum() / len(df) for col in group_columns]
+        avg_missing_rate = sum(missing_rates) / len(missing_rates)
+        
+        # Count how many columns in the group are extremely sparse (>75% missing)
+        extremely_sparse_count = sum(1 for rate in missing_rates if rate > 0.75)
+        extremely_sparse_ratio = extremely_sparse_count / len(group_columns)
+        
+        # Include group if less than 50% of its columns are extremely sparse
+        if extremely_sparse_ratio < 0.5:
+            filtered_groups[gid] = gdata
+        elif verbose:
+            print(f"  Excluded group {gid}: {extremely_sparse_ratio:.1%} of columns extremely sparse (avg missing: {avg_missing_rate:.1%})")
+    
+    groups = filtered_groups
+    step_time = time.time() - step_start
+    if verbose:
+        print(f"After group sparsity filter: {len(groups)} groups remain (took {step_time:.2f}s)")
     
     # Enhance groups with metadata
     step_start = time.time()
@@ -375,7 +461,7 @@ def identify_btsc_columns(df, meta, verbose=True):
     if verbose:
         print(f"Enhanced groups with metadata (took {step_time:.2f}s)")
     
-    # Step 7: Create embeddings
+    # Step 9: Create embeddings
     step_start = time.time()
     if verbose:
         print("Creating vector embeddings...")
@@ -386,12 +472,18 @@ def identify_btsc_columns(df, meta, verbose=True):
     if verbose:
         print(f"Created embeddings (took {step_time:.2f}s)")
     
-    # Step 8-10: Find best matching groups
+    # Step 10-12: Find best matching groups
     step_start = time.time()
     best_groups, max_sim = find_best_matching_groups(group_embeddings, reference_embedding, groups)
     step_time = time.time() - step_start
     
     if verbose:
+        # Show similarity scores for all groups
+        similarities = cosine_similarity(group_embeddings, [reference_embedding]).flatten()
+        group_ids = list(groups.keys())
+        print("Similarity scores for all groups:")
+        for i, (group_id, sim) in enumerate(zip(group_ids, similarities)):
+            print(f"  {group_id}: {sim:.3f}")
         print(f"Best similarity score: {max_sim:.3f}")
         print(f"Best matching groups: {best_groups} (took {step_time:.2f}s)")
     

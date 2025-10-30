@@ -1,0 +1,6 @@
+{
+  "AllowCredentials": false,
+  "AllowHeaders": ["content-type"],
+  "AllowMethods": ["POST"],
+  "AllowOrigins": ["*"]
+}

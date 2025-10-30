@@ -1,6 +1,6 @@
-# SPSS Column Identifier - Proof of Concept
+# SPSS Column Identifier
 
-This is a proof of concept Python script that uses vector embeddings to intelligently identify Brand-to-Self Connection (BTSC) and Device Type columns from SPSS (.sav) files.
+This tooling identifies Brand-to-Self (BTSC) and Device Type columns from SPSS (.sav) files. It now relies on the production-ready pipeline implemented in `btsc_group_identifier.py` and used by the Streamlit app.
 
 ## 🎯 Features
 
@@ -53,22 +53,37 @@ python spss_column_identifier.py --file data.sav --analyze --threshold 0.4
 python spss_column_identifier.py --file data.sav --analyze --output results.json
 ```
 
-## 🔧 How It Works
+## 🔧 How It Works (high level)
 
-### 1. **Text Embedding Creation**
-- Combines column names, labels, and value labels into text
-- Uses sentence transformers to create vector embeddings
-- Each column gets a semantic representation
+```
+SPSS data + metadata
+   │
+   ├── Quality gates (numeric, 0..100, cardinality, numeric value labels)
+   │
+   ├── Group by prefix
+   │
+   └── BTSC tiered detection
+        │
+        ├─ Tier 1: Distribution clustering → group sparsity check
+        ├─ Tier 2: Vector similarity + clustering → group sparsity check
+        └─ Tier 3: Rule-based fallback → group sparsity check
 
-### 2. **Reference Embeddings**
-- Pre-defined reference embeddings for BTSC and Device concepts
-- BTSC references: "brand to self connection", "brand loyalty", "brand engagement", etc.
-- Device references: "device type", "mobile device", "desktop device", etc.
+→ Return BTSC groups (include ALL members of each kept group)
+```
 
-### 3. **Similarity Matching**
-- Calculates cosine similarity between column embeddings and reference embeddings
-- Uses configurable thresholds to determine matches
-- Returns columns that exceed the similarity threshold
+### Plain‑language guide
+
+- We load the SPSS file and its metadata (labels, value labels).
+- We keep only number columns and make sure they look like 0–100 scores.
+- We check columns aren’t trivial (need enough different values) and their labels are numeric only.
+- We group columns by their shared name pattern (e.g., `q50_1_*`).
+- We try three ways to find the BTSC groups:
+  1) Compare their statistics and cluster similar ones.
+  2) Compare the text of names/labels to BTSC-related words and cluster similar ones.
+  3) Use simple rules if the above don’t work.
+- We drop a group only if most of its columns are almost empty; otherwise we keep the whole group so nothing is missed.
+
+For full details, see `src/README_btsc_group_identifier.md`.
 
 ## 📊 Example Output
 

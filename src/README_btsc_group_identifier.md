@@ -2,121 +2,148 @@
 
 ## Overview
 
-This proof-of-concept script identifies Brand-to-Self Connection (BTSC) and Device columns in SPSS files using a sophisticated multi-step approach that combines progressive filtering, column grouping, and semantic similarity matching.
+This module identifies Brand-to-Self (BTSC) and Device columns from SPSS files using a three-tier strategy with strict quality gates and group-level sparsity control. If a BTSC group is validated, all of its members are included.
 
-## Algorithm Logic
+## Graphical Pipeline (BTSC)
 
-### BTSC Column Identification
+```
+┌───────────────────────────┐
+│ Load data + metadata      │
+└──────────────┬────────────┘
+               │
+               ▼
+┌───────────────────────────┐
+│ Screen numeric columns    │  (non-numeric dropped)
+└──────────────┬────────────┘
+               │
+               ▼
+┌───────────────────────────┐
+│ 0–100 scale check         │  (≥80% in [0,100])
+└──────────────┬────────────┘
+               │
+               ▼
+┌───────────────────────────┐
+│ Adaptive cardinality      │  (min unique by N rows)
+└──────────────┬────────────┘
+               │
+               ▼
+┌───────────────────────────┐
+│ Integer-like ratio ≥0.95  │
+│ & multiples-of-5 ≤0.9     │
+└──────────────┬────────────┘
+               │
+               ▼
+┌───────────────────────────┐
+│ Numeric value-labels only │  (text labels excluded)
+└──────────────┬────────────┘
+               │
+               ▼
+┌───────────────────────────┐
+│ Group by prefix           │  (e.g., q40_1_*, q50_1_*)
+└──────────────┬────────────┘
+               │
+               ▼
+      ┌───────────────────────────────┐
+      │ Tier 1: Distribution          │
+      │ Agglomerative clustering      │
+      └──────────────┬────────────────┘
+                     │ groups found?
+      ┌──────────────┴───────────────┐
+      │                              │
+      ▼                              ▼
+┌───────────────────────┐    ┌───────────────────────────────┐
+│ Group sparsity check  │    │ Tier 2: Vector similarity      │
+│ (<50% cols >75% miss) │    │ + clustering                   │
+└──────────────┬────────┘    └──────────────┬────────────────┘
+               │                             │ groups found?
+               │                ┌────────────┴───────────────┐
+               │                │                           │
+               ▼                ▼                           │
+     ┌──────────────────┐  ┌───────────────────────┐         │
+     │ Keep valid group │  │ Group sparsity check  │         │
+     │ include ALL cols │  │ (<50% cols >75% miss) │         │
+     └─────────┬────────┘  └──────────────┬────────┘         │
+               │                          │                  │
+               └──────────────┬───────────┘                  │
+                              ▼                              │
+                     ┌──────────────────────┐                │
+                     │ Tier 3: Rule-based   │ (fallback)     │
+                     │ + group by prefix    │                │
+                     └───────────┬──────────┘                │
+                                 ▼                           │
+                        ┌──────────────────┐                  │
+                        │ Keep valid group │──────────────────┘
+                        │ include ALL cols │
+                        └───────────┬──────┘
+                                    ▼
+                          ┌──────────────────┐
+                          │ Return BTSC set  │
+                          └──────────────────┘
+```
 
-#### Step 1: Data Validation Filter
-**Purpose**: Remove columns without meaningful data
-- **Filter**: Keep only columns with at least one non-null value
-- **Logic**: `df[col].notna().any()` for each column
-- **Result**: Eliminates completely empty columns
+### Plain‑language guide (BTSC)
 
-#### Step 2: Numeric Type Filter
-**Purpose**: Ensure we're working with numeric data
-- **Filter**: Keep only columns with numeric data types
-- **Logic**: `pd.api.types.is_numeric_dtype(df[col])` for each column
-- **Result**: Eliminates text/categorical columns
+- Start with the file and its extra info (metadata from SPSS).
+- Keep only number columns; drop text columns.
+- Check that most values look like scores between 0 and 100.
+- Make sure a column has enough different numbers to be useful (not just 0/1).
+- Prefer columns that are mostly whole numbers and not only 0/5/10/… steps.
+- If a column’s value labels contain words (e.g., "Strongly agree"), we reject it for BTSC. BTSC labels must be numbers only.
+- Group columns that share the same beginning of the name (for example `q40_1_*`).
+- Try the best method first: look at the distribution (statistics) of each column and cluster similar ones into groups.
+- If that fails, try a backup: look at the meaning of the names/labels using language models and group similar ones.
+- If that still fails, use simple rules to find likely BTSC columns and group them.
+- Finally, remove a whole group only if most of its columns are almost empty; otherwise keep the group and include ALL its columns.
 
-#### Step 3: Cardinality Filter
-**Purpose**: Ensure columns have sufficient variation (not binary/constant)
-- **Filter**: Keep only columns with ≥40 unique values
-- **Logic**: `df[col].nunique() >= 40` for each column
-- **Result**: Eliminates binary columns, constants, and low-variance data
+### Quality Gates (applied before grouping)
+- Numeric dtype only
+- 0-100 scale compliance: at least 80% of non-missing values in [0, 100]
+- Adaptive cardinality: minimum unique values scaled by dataset size
+- Integer-likeness: ≥ 95% integer values; multiples-of-5 ratio ≤ 0.9 to avoid 5-point artifacts
+- Value-label check: only numeric labels permitted; any text label excludes the column
 
-#### Step 4: Range Validation Filter
-**Purpose**: Ensure columns match BTSC scale requirements
-- **Filter**: Keep only columns where:
-  - Minimum value ≥ 0
-  - Maximum value = 100 (exactly)
-- **Logic**: `col_min >= 0 and col_max == 100`
-- **Result**: Eliminates columns outside 0-100 range or with different scales
+### Grouping and Sparsity
+- Columns are grouped by stable prefix (e.g., `q40_1_*`, `q50_1_*`).
+- Group-level sparsity filter: a group is excluded only if ≥ 50% of its columns have > 75% missing data.
+- If a group is retained, all its members are marked as BTSC.
 
-#### Step 5: Single Column Detection
-**Purpose**: Handle stacked data files
-- **Condition**: If only 1 column remains after filtering
-- **Action**: Mark as BTSC column (assumes stacked data structure)
-- **Reasoning**: Single column likely contains all BTSC data in stacked format
+## Detection Tiers
 
-#### Step 6: Column Grouping by Prefix
-**Purpose**: Group related columns for batch processing
-- **Method**: Extract distinct prefixes by finding first underscore
-- **Logic**: 
-  ```python
-  for char in column_name:
-      if char == '_':
-          prefix = column_name[:position]
-          break
-  ```
-- **Examples**:
-  - `cq4000_1_12`, `cq4000_1_15` → prefix = `cq4000`
-  - `cq9300_17`, `cq9300_30` → prefix = `cq9300`
-  - `cq9400_2`, `cq9400_30` → prefix = `cq9400`
-- **Result**: Separate groups for each distinct prefix
+### Tier 1 — Distribution-based clustering (primary)
+- Compute statistical features per candidate: mean, std, missing rate, cardinality, integer/multiples-of-5 ratios, histogram bins.
+- Standardize features and cluster with AgglomerativeClustering.
+- Keep clusters with ≥ 2 columns; interpret as BTSC groups.
 
-#### Step 7: Vector Embedding Creation
-**Purpose**: Convert column metadata to semantic vectors
-- **Model**: SentenceTransformer('all-MiniLM-L6-v2')
-- **Input**: For each group's representative column:
-  - Column name
-  - Column label (from SPSS metadata)
-  - Value labels (from SPSS metadata)
-- **Process**: Combine all text → encode to vector
-- **Result**: Semantic representation of each column group
+### Tier 2 — Vector similarity with grouping (fallback)
+- Build text embeddings for columns using name + label + value labels.
+- Filter by semantic similarity to a BTSC reference.
+- Cluster embeddings; keep clusters with ≥ 2 columns.
 
-#### Step 8: Reference Embedding Creation
-**Purpose**: Create target vector for BTSC concept matching
-- **Reference Text**: "Brand to self, btsc, emotional resonance, brand affinity, move circle"
-- **Process**: Encode reference text to vector
-- **Result**: Semantic target for similarity comparison
+### Tier 3 — Rule-based fallback (final)
+- Individual scoring with the same quality gates.
+- Group by prefix and keep plausible sets when tiers 1–2 fail.
 
-#### Step 9: Similarity Matching
-**Purpose**: Find groups most similar to BTSC concepts
-- **Method**: Cosine similarity between group embeddings and reference
-- **Calculation**: `cosine_similarity(group_embeddings, reference_embedding)`
-- **Selection**: Groups with highest similarity score
-- **Result**: Best matching group(s) identified
+## Device Column Identification (summary)
 
-#### Step 10: Group-Based Selection
-**Purpose**: Mark all columns from best matching groups as BTSC
-- **Logic**: If any column in a group has highest similarity → mark entire group
-- **Action**: Return all columns from best matching groups
-- **Result**: Complete BTSC column set identified
+```
+All columns
+   │
+   ├── Keyword screen (name OR value labels contain device terms)
+   │
+   └── Create embeddings → cosine similarity vs device reference → top matches
+```
 
-### Device Column Identification
+### Plain‑language guide (Device)
 
-#### Step 1: Device Candidate Filtering
-**Purpose**: Identify columns that might contain device information
-- **Filter**: Keep columns where:
-  - Column name contains device keywords: `device`, `cell`, `phone`, `cellphone`, `mobile`, `tablet`, `desktop`, `laptop`
-  - OR value labels contain device keywords
-- **Logic**: Check both column names and SPSS value labels
-- **Result**: Candidate device columns identified
+- Find columns whose names or value labels look like they describe the device (mobile/desktop/tablet, etc.).
+- Compare their text to a short list of words about devices.
+- Return the best matches (usually a single column like `devicetype`).
 
-#### Step 2: Device Embedding Creation
-**Purpose**: Convert device column metadata to semantic vectors
-- **Model**: SentenceTransformer('all-MiniLM-L6-v2')
-- **Input**: For each candidate column:
-  - Column name
-  - Column label (from SPSS metadata)
-  - Value labels (from SPSS metadata) - **Important for device columns**
-- **Process**: Combine all text → encode to vector
-- **Result**: Semantic representation of each device candidate
-
-#### Step 3: Device Reference Embedding
-**Purpose**: Create target vector for device concept matching
-- **Reference Text**: "device, cell, phone, cellphone, mobile, tablet, desktop, laptop"
-- **Process**: Encode reference text to vector
-- **Result**: Semantic target for device similarity comparison
-
-#### Step 4: Device Similarity Matching
-**Purpose**: Find columns most similar to device concepts
-- **Method**: Cosine similarity between device embeddings and reference
-- **Calculation**: `cosine_similarity(device_embeddings, device_reference_embedding)`
-- **Selection**: Columns with highest similarity score
-- **Result**: Best matching device columns identified
+## Notes and Guarantees
+- Text-valued BTSC labels are disallowed; only numeric strings are accepted.
+- Empty columns are ignored.
+- Missing-data filter at individual-column level is removed; sparsity is enforced at the group level only.
+- Detailed debug prints show candidates kept/removed and final groups.
 
 ## Usage
 
@@ -141,8 +168,6 @@ conda run -n calibrate python src/btsc_group_identifier.py --file "path/to/file.
 ```
 
 ## Example Output
-
-### Verbose Mode (Both Column Types)
 ```
 Loading SPSS file: survey_data.sav
 Total columns: 150
@@ -150,89 +175,42 @@ Total columns: 150
 ==================================================
 BTSC COLUMN IDENTIFICATION
 ==================================================
-Identifying BTSC columns...
-After filter (has data): 145 columns
-After filter (numeric): 120 columns
-After filter (cardinality >= 40): 45 columns
-After filter (range 0-100, max=100): 12 columns
-Grouped into 3 groups
-  group_0: ['cq4000_1_12', 'cq4000_1_15', 'cq4000_1_17'] (prefix: 'cq4000')
-  group_1: ['cq9300_17', 'cq9300_30', 'cq9300_38'] (prefix: 'cq9300')
-  group_2: ['cq9400_2', 'cq9400_30', 'cq9400_38'] (prefix: 'cq9400')
-Creating vector embeddings...
-Best similarity score: 0.456
-Best matching groups: ['group_1']
-  Group group_1: ['cq9300_17', 'cq9300_30', 'cq9300_38']
-Total BTSC processing time: 2.34s
+After numeric + range + cardinality + label filters: 42 columns
+Grouped into 2 prefixes: q40_1_*, q50_1_*
+Tier 1 clustering -> groups kept: ['q40_1', 'q50_1']
+Group sparsity check passed (extremely sparse ratio < 50%)
+Returning all members from kept groups
 
 ==================================================
 DEVICE COLUMN IDENTIFICATION
 ==================================================
-Identifying device columns...
-Device candidates found: 3 columns
-  Candidates: ['device_type', 'mobile_device', 'device_usage']
-Creating device embeddings...
-Best device similarity score: 0.678
-Device columns identified: ['device_type', 'mobile_device']
-Total device identification time: 1.23s
-
-Total processing time: 3.57s
-
-============================================================
-RESULTS SUMMARY
-============================================================
-
-🎯 BTSC Columns Identified (3):
-  - cq9300_17
-  - cq9300_30
-  - cq9300_38
-
-📱 Device Columns Identified (2):
-  - device_type
-  - mobile_device
-
-Total columns identified: 5
-```
-
-### Quiet Mode
-```
-cq9300_17
-cq9300_30
-cq9300_38
-
-device_type
-mobile_device
+Candidates from keywords: 3
+Top semantic match: devicetype (0.73)
 ```
 
 ## Key Advantages
 
-1. **Progressive Filtering**: Eliminates irrelevant columns early, improving efficiency
-2. **Group-Based Logic**: Handles related columns together (e.g., multiple BTSC questions)
-3. **Semantic Matching**: Uses vector embeddings for flexible text matching
-4. **Stacked Data Support**: Automatically detects single-column stacked data
-5. **Prefix Grouping**: Intelligently groups columns by naming patterns
-6. **Dual Column Detection**: Identifies both BTSC and device columns in one pass
-7. **Value Label Awareness**: Leverages SPSS value labels for better device column detection
-8. **Flexible Output**: Choose to identify specific column types or both
+1. **Three-tier detection**: Distribution → Semantic → Rules.
+2. **Strict value-label policy**: BTSC labels must be numeric only.
+3. **Group-level sparsity**: Valid groups include all members; very sparse groups are excluded.
+4. **Robust to naming**: Prefix grouping and semantic fallback handle variations.
+5. **Verbose diagnostics**: Clear reasons for inclusion/exclusion.
 
 ## Filtering Criteria Summary
 
-### BTSC Columns
-| Step | Filter | Criteria | Purpose |
-|------|--------|----------|---------|
-| 1 | Has Data | `notna().any()` | Remove empty columns |
-| 2 | Numeric | `is_numeric_dtype()` | Ensure numeric data |
-| 3 | Cardinality | `nunique() >= 40` | Ensure sufficient variation |
-| 4 | Range | `min >= 0 and max == 100` | Match BTSC scale |
-| 5 | Single Check | `len(columns) == 1` | Handle stacked data |
-| 6 | Grouping | Prefix extraction | Group related columns |
-| 7-10 | Semantic | Vector similarity | Find BTSC matches |
+### BTSC Columns (pre-grouping)
+| Gate | Check | Criteria |
+|------|-------|---------|
+| Numeric | dtype | numeric only |
+| Scale | range | ≥80% values in [0,100] |
+| Cardinality | uniqueness | adaptive min by dataset size |
+| Integer-like | ratios | integer ratio ≥ 0.95; multiples-of-5 ≤ 0.9 |
+| Labels | value-labels | numeric strings only |
 
-### Device Columns
-| Step | Filter | Criteria | Purpose |
-|------|--------|----------|---------|
-| 1 | Device Keywords | Column name OR value labels contain device terms | Find device candidates |
-| 2-4 | Semantic | Vector similarity with device reference | Match device concepts |
+### Group-level
+| Gate | Check | Criteria |
+|------|-------|---------|
+| Sparsity | missingness | exclude group if ≥50% cols have >75% missing |
 
 ## Dependencies
 
@@ -248,7 +226,7 @@ mobile_device
 pip install -r src/requirements_identifier.txt
 ```
 
-## Future Integration
+## Integration
 
-This POC is designed for eventual integration into the main Streamlit application (`calibrate.py`) to replace or supplement the existing column identification logic. The enhanced version now supports both BTSC and device column detection, providing comprehensive column identification capabilities.
+This module powers the Streamlit app’s auto-detection in `calibrate_with_autodetect.py`. The three-tier pipeline and group-sparsity logic ensure consistent BTSC assignment across datasets.
 
