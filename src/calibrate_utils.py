@@ -319,5 +319,22 @@ def prepare_data_for_analysis(config, with_spinner=True):
         }
         data_frame.rename(columns=rename_dict, inplace=True)
         
+        # Ensure mobile indicator column is preserved (not in column_metadata, so not renamed)
+        mobile_selection = config.get('mobile_selection', {})
+        mobile_col_name = mobile_selection.get('consolidated_column_name', 'is_mobile_user')
+        # Normalize to standard name (convert old isMobileUser to is_mobile_user)
+        if mobile_col_name == 'isMobileUser':
+            mobile_col_name = 'is_mobile_user'
+            mobile_selection['consolidated_column_name'] = 'is_mobile_user'
+        
+        # Check if column exists but wasn't renamed (expected behavior)
+        if mobile_col_name not in data_frame.columns:
+            # Try old name for backward compatibility (migrate to new name)
+            if 'isMobileUser' in data_frame.columns:
+                data_frame.rename(columns={'isMobileUser': 'is_mobile_user'}, inplace=True)
+            elif mobile_col_name in config['original_df'].columns:
+                # Column exists in original but somehow lost - restore it
+                data_frame[mobile_col_name] = config['original_df'][mobile_col_name].values
+        
         return data_frame
 
