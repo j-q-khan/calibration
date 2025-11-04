@@ -1,0 +1,12 @@
+{
+    "Version":  "2012-10-17",
+    "Statement":  [
+                      {
+                          "Effect":  "Allow",
+                          "Resource":  "arn:aws:sns:us-east-1:448425192159:error-notifications",
+                          "Action":  [
+                                         "sns:Publish"
+                                     ]
+                      }
+                  ]
+}

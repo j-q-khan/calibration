@@ -9,13 +9,17 @@ param(
     [string]$Region = "us-east-1",
     
     [Parameter(Mandatory=$false)]
-    [string]$FunctionName = "universal-error-reporter"
+    [string]$FunctionName = "universal-error-reporter",
+    
+    [Parameter(Mandatory=$false)]
+    [string]$Profile = "prod-account"
 )
 
 Write-Host "Setting up AWS infrastructure for BTSC Error Reporting..." -ForegroundColor Green
 Write-Host "Email: $EmailAddress" -ForegroundColor Yellow
 Write-Host "Region: $Region" -ForegroundColor Yellow
 Write-Host "Function: $FunctionName" -ForegroundColor Yellow
+Write-Host "AWS Profile: $Profile" -ForegroundColor Yellow
 Write-Host ""
 
 # Check if AWS CLI is installed
@@ -33,10 +37,10 @@ try {
 
 # Check AWS credentials
 try {
-    $awsIdentity = aws sts get-caller-identity 2>$null | ConvertFrom-Json
-    Write-Host "✅ AWS credentials configured for account: $($awsIdentity.Account)" -ForegroundColor Green
+    $awsIdentity = aws sts get-caller-identity --profile $Profile 2>$null | ConvertFrom-Json
+    Write-Host "✅ AWS credentials configured for account: $($awsIdentity.Account) (Profile: $Profile)" -ForegroundColor Green
 } catch {
-    Write-Host "❌ AWS credentials not configured. Please run 'aws configure' first." -ForegroundColor Red
+    Write-Host "❌ AWS credentials not configured for profile '$Profile'. Please run 'aws configure --profile $Profile' first." -ForegroundColor Red
     exit 1
 }
 
@@ -45,7 +49,7 @@ Write-Host ""
 # Step 1: Create SNS Topic
 Write-Host "📧 Creating SNS topic..." -ForegroundColor Cyan
 try {
-    $topicResponse = aws sns create-topic --name "error-notifications" --region $Region 2>$null | ConvertFrom-Json
+    $topicResponse = aws sns create-topic --name "error-notifications" --region $Region --profile $Profile 2>$null | ConvertFrom-Json
     $topicArn = $topicResponse.TopicArn
     Write-Host "✅ SNS topic created: $topicArn" -ForegroundColor Green
 } catch {
@@ -56,7 +60,7 @@ try {
 # Step 2: Subscribe email to SNS topic
 Write-Host "📬 Subscribing email to SNS topic..." -ForegroundColor Cyan
 try {
-    $subscriptionResponse = aws sns subscribe --topic-arn $topicArn --protocol email --endpoint $EmailAddress --region $Region 2>$null | ConvertFrom-Json
+    $subscriptionResponse = aws sns subscribe --topic-arn $topicArn --protocol email --endpoint $EmailAddress --region $Region --profile $Profile 2>$null | ConvertFrom-Json
     $subscriptionArn = $subscriptionResponse.SubscriptionArn
     Write-Host "✅ Email subscription created: $subscriptionArn" -ForegroundColor Green
     Write-Host "⚠️  Please check your email and confirm the subscription!" -ForegroundColor Yellow
@@ -85,7 +89,7 @@ $trustPolicyFile = "trust-policy.json"
 $trustPolicy | Out-File -FilePath $trustPolicyFile -Encoding UTF8
 
 try {
-    $roleResponse = aws iam create-role --role-name "btsc-error-reporter-role" --assume-role-policy-document file://$trustPolicyFile --region $Region 2>$null | ConvertFrom-Json
+    $roleResponse = aws iam create-role --role-name "btsc-error-reporter-role" --assume-role-policy-document file://$trustPolicyFile --region $Region --profile $Profile 2>$null | ConvertFrom-Json
     $roleArn = $roleResponse.Role.Arn
     Write-Host "✅ IAM role created: $roleArn" -ForegroundColor Green
 } catch {
@@ -98,7 +102,7 @@ try {
 Write-Host "📋 Attaching policies to IAM role..." -ForegroundColor Cyan
 
 # Basic Lambda execution policy
-aws iam attach-role-policy --role-name "btsc-error-reporter-role" --policy-arn "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole" --region $Region 2>$null
+aws iam attach-role-policy --role-name "btsc-error-reporter-role" --policy-arn "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole" --region $Region --profile $Profile 2>$null
 
 # SNS publish policy
 $snsPolicy = @{
@@ -117,7 +121,7 @@ $snsPolicy = @{
 $snsPolicyFile = "sns-policy.json"
 $snsPolicy | Out-File -FilePath $snsPolicyFile -Encoding UTF8
 
-aws iam put-role-policy --role-name "btsc-error-reporter-role" --policy-name "SNSPublishPolicy" --policy-document file://$snsPolicyFile --region $Region 2>$null
+aws iam put-role-policy --role-name "btsc-error-reporter-role" --policy-name "SNSPublishPolicy" --policy-document file://$snsPolicyFile --region $Region --profile $Profile 2>$null
 
 Write-Host "✅ Policies attached to IAM role" -ForegroundColor Green
 
@@ -169,7 +173,8 @@ try {
         --zip-file fileb://$zipFile `
         --timeout 30 `
         --memory-size 128 `
-        --region $Region 2>$null | ConvertFrom-Json
+        --region $Region `
+        --profile $Profile 2>$null | ConvertFrom-Json
     
     $functionArn = $functionResponse.FunctionArn
     Write-Host "✅ Lambda function created: $functionArn" -ForegroundColor Green
@@ -179,7 +184,7 @@ try {
     
     # Try to update existing function
     try {
-        aws lambda update-function-code --function-name $FunctionName --zip-file fileb://$zipFile --region $Region 2>$null | Out-Null
+        aws lambda update-function-code --function-name $FunctionName --zip-file fileb://$zipFile --region $Region --profile $Profile 2>$null | Out-Null
         Write-Host "✅ Lambda function updated" -ForegroundColor Green
     } catch {
         Write-Host "❌ Failed to update Lambda function: $($_.Exception.Message)" -ForegroundColor Red
@@ -195,7 +200,8 @@ try {
         --function-name $FunctionName `
         --auth-type NONE `
         --cors '{"AllowCredentials": false, "AllowHeaders": ["content-type"], "AllowMethods": ["POST", "OPTIONS"], "AllowOrigins": ["*"]}' `
-        --region $Region 2>$null | ConvertFrom-Json
+        --region $Region `
+        --profile $Profile 2>$null | ConvertFrom-Json
     
     $functionUrl = $urlResponse.FunctionUrl
     Write-Host "✅ Lambda Function URL created: $functionUrl" -ForegroundColor Green
@@ -204,7 +210,7 @@ try {
     Write-Host "Trying to get existing URL..." -ForegroundColor Yellow
     
     try {
-        $urlResponse = aws lambda get-function-url-config --function-name $FunctionName --region $Region 2>$null | ConvertFrom-Json
+        $urlResponse = aws lambda get-function-url-config --function-name $FunctionName --region $Region --profile $Profile 2>$null | ConvertFrom-Json
         $functionUrl = $urlResponse.FunctionUrl
         Write-Host "✅ Found existing Function URL: $functionUrl" -ForegroundColor Green
     } catch {
@@ -220,7 +226,8 @@ try {
     aws lambda update-function-configuration `
         --function-name $FunctionName `
         --environment Variables="{SNS_TOPIC_ARN=$topicArn}" `
-        --region $Region 2>$null | Out-Null
+        --region $Region `
+        --profile $Profile 2>$null | Out-Null
     Write-Host "✅ Environment variables set" -ForegroundColor Green
 } catch {
     Write-Host "❌ Failed to set environment variables: $($_.Exception.Message)" -ForegroundColor Red

@@ -1,5 +1,5 @@
 {
-  "lambda_function_url": "",
+  "lambda_function_url": "https://nydzs27mlbzqqsxllslcvrfanu0qgwyl.lambda-url.us-east-1.on.aws/",
   "app_name": "BTSC Calibration Tool",
   "error_reporting_enabled": true,
   "timeout_seconds": 30

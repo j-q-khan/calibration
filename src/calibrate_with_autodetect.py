@@ -59,6 +59,9 @@ from calibrate_spss_utils import (
 # Import auto-detection functions
 from btsc_group_identifier import identify_columns
 
+# Import error reporting
+from error_reporter import report_error_with_context
+
 # Define the directory to save notes files
 NOTES_DIRECTORY = r"C:\skunkworks\Calibrate"
 
@@ -279,6 +282,17 @@ def run_column_autodetection(df, meta, progress_callback=None):
         try:
             btsc_results = identify_btsc_columns(df, meta, verbose=False)
         except Exception as e:
+            # Report error
+            report_error_with_context(
+                error=e,
+                user_action="Auto-detecting BTSC columns",
+                additional_context={
+                    "step": "File loading",
+                    "operation": "btsc_detection",
+                    "num_columns": len(df.columns),
+                    "num_rows": len(df)
+                }
+            )
             st.error(f"Error in BTSC detection: {str(e)}")
             import traceback
             st.error(f"Traceback: {traceback.format_exc()}")
@@ -291,6 +305,17 @@ def run_column_autodetection(df, meta, progress_callback=None):
         try:
             device_results = identify_device_columns(df, meta, verbose=False)
         except Exception as e:
+            # Report error
+            report_error_with_context(
+                error=e,
+                user_action="Auto-detecting Device columns",
+                additional_context={
+                    "step": "File loading",
+                    "operation": "device_detection",
+                    "num_columns": len(df.columns),
+                    "num_rows": len(df)
+                }
+            )
             st.error(f"Error in Device detection: {str(e)}")
             import traceback
             st.error(f"Traceback: {traceback.format_exc()}")
@@ -307,6 +332,17 @@ def run_column_autodetection(df, meta, progress_callback=None):
         }
         
     except Exception as e:
+        # Report error
+        report_error_with_context(
+            error=e,
+            user_action="Running column auto-detection",
+            additional_context={
+                "step": "File loading",
+                "operation": "column_autodetection",
+                "num_columns": len(df.columns) if df is not None else 0,
+                "num_rows": len(df) if df is not None else 0
+            }
+        )
         st.error(f"Error in auto-detection: {str(e)}")
         import traceback
         st.error(f"Traceback: {traceback.format_exc()}")
@@ -741,6 +777,12 @@ OUTPUTS
                         # Processing metadata information
                     except Exception as e:
                         st.session_state.file_loading_state = "error"
+                        # Report error
+                        report_error_with_context(
+                            error=e,
+                            user_action="Loading SPSS file",
+                            additional_context={"file_name": uploaded_file.name if uploaded_file else "unknown"}
+                        )
                         status_container.error(f"Error loading file: {str(e)}")
                         progress_placeholder.empty()
                         message_placeholder.empty()
@@ -918,6 +960,15 @@ OUTPUTS
                 except Exception as e:
                     # Handle any errors during the loading process
                     st.session_state.file_loading_state = "error"
+                    # Report error
+                    report_error_with_context(
+                        error=e,
+                        user_action="Processing uploaded SPSS file",
+                        additional_context={
+                            "file_name": uploaded_file.name if uploaded_file else "unknown",
+                            "step": "File loading"
+                        }
+                    )
                     progress_placeholder.empty()
                     message_placeholder.empty()
                     status_text.empty()
@@ -1143,19 +1194,18 @@ def step1_page():
     # Save button
     if st.button("Save"):
         try:
-            # Store debug info in session state
-            st.session_state.debug_grid_response = grid_response
-            st.write("Grid response:", st.session_state.debug_grid_response)
-            
             # Update metadata from grid edits
             if grid_response is not None and 'data' in grid_response:
                 config['column_metadata'] = df_to_metadata(grid_response['data'])
                 
                 # Validate required column usage selections
-                unique_id_exists = any(
-                    info['usage'] == 'RespondentID column'
-                    for info in config['column_metadata'].values()
-                )
+                # Count RespondentID columns - must be exactly one
+                respondent_id_columns = [
+                    col_name for col_name, info in config['column_metadata'].items()
+                    if info.get('usage') == 'RespondentID column'
+                ]
+                respondent_id_count = len(respondent_id_columns)
+                
                 device_type_exists = any(
                     info['usage'] == 'DeviceType Column(s)'
                     for info in config['column_metadata'].values()
@@ -1165,9 +1215,18 @@ def step1_page():
                     for info in config['column_metadata'].values()
                 )
 
+                # Validate RespondentID column count
+                if respondent_id_count == 0:
+                    st.error("❌ **RespondentID Column Required:** No column is marked as 'RespondentID column'. Please select exactly one column as RespondentID.")
+                    st.warning("You must select exactly one column as RespondentID before continuing to Step 2 (Select Mobile Records).")
+                    return
+                elif respondent_id_count > 1:
+                    st.error(f"❌ **Too Many RespondentID Columns:** {respondent_id_count} columns are marked as 'RespondentID column'. Please select exactly one column as RespondentID.")
+                    st.warning(f"The following columns are marked as RespondentID: {', '.join(respondent_id_columns)}")
+                    st.warning("Only one column should be marked as RespondentID. Please unmark the extra column(s).")
+                    return
+
                 missing_usages = []
-                if not unique_id_exists:
-                    missing_usages.append('RespondentID column')
                 if not device_type_exists:
                     missing_usages.append('DeviceType Column(s)')
                 if not bts_exists:
@@ -1262,7 +1321,8 @@ def step1_page():
                 # Show summary of what was saved
                 btsc_count = len([info for info in config['column_metadata'].values() if info.get('usage') == 'Brand-to-Self (BTS) column(s)'])
                 device_count = len([info for info in config['column_metadata'].values() if info.get('usage') == 'DeviceType Column(s)'])
-                respondent_count = len([info for info in config['column_metadata'].values() if info.get('usage') == 'RespondentID column'])
+                respondent_columns = [col_name for col_name, info in config['column_metadata'].items() if info.get('usage') == 'RespondentID column']
+                respondent_count = len(respondent_columns)
                 
                 st.success("✅ **Column settings saved successfully!**")
                 
@@ -1273,7 +1333,11 @@ def step1_page():
                 with col2:
                     st.metric("Device Columns", device_count)
                 with col3:
-                    st.metric("RespondentID Columns", respondent_count)
+                    st.metric("RespondentID Column", "✓" if respondent_count == 1 else "✗")
+                    if respondent_count == 1:
+                        st.caption(f"({respondent_columns[0]})")
+                    else:
+                        st.caption(f"({respondent_count} selected)")
                 
                 if btsc_warnings:
                     st.info(f"ℹ️ {len(btsc_warnings)} warning(s) were noted for your BTSC columns. These have been saved but you may want to review them.")
@@ -1283,12 +1347,17 @@ def step1_page():
                 st.warning("No changes detected in the grid.")
             
         except Exception as e:
+            # Report error
+            report_error_with_context(
+                error=e,
+                user_action="Saving column selections in Step 1",
+                additional_context={
+                    "step": "Step 1: Select and Rename Columns",
+                    "operation": "save_column_selections"
+                }
+            )
             st.error(f"Error saving column selections: {str(e)}")
             st.error(traceback.format_exc())
-
-    # Show persisted debug info if it exists
-    if hasattr(st.session_state, 'debug_grid_response'):
-        st.write("Previous grid response:", st.session_state.debug_grid_response)
 
 def step2_mobile_page():
     if not check_file_upload():
@@ -1315,6 +1384,22 @@ def step2_mobile_page():
 
     if not device_columns_meta:
         st.error("No DeviceType Column(s) selected in Step 1. Please go back and assign at least one.")
+        # Report configuration error
+        try:
+            from error_reporter import report_error_with_context
+            class ConfigurationError(Exception):
+                pass
+            report_error_with_context(
+                error=ConfigurationError("No DeviceType Column(s) selected in Step 1"),
+                user_action="Accessing Step 2: Select Mobile Records",
+                additional_context={
+                    "step": "Step 2: Select Mobile Records",
+                    "error_type": "configuration_error"
+                },
+                silent=True  # Don't show error to user, just log it
+            )
+        except Exception:
+            pass  # Ignore errors in error reporting
         return
 
     alias_by_original = {k: v['alias'] for k, v in config['column_metadata'].items()}
@@ -1413,14 +1498,27 @@ def step2_mobile_page():
             # Add the mobile column to SPSS metadata
             if 'meta' in config and config['meta']:
                 from btsc_forward_calibration import add_column_to_spss_meta
-                config['original_df'], config['meta'] = add_column_to_spss_meta(
-                    data=config['original_df'],
-                    meta=config['meta'],
-                    column_name=consolidated_name,
-                    column_contents=indicator,
-                    column_label='Mobile User Indicator',
-                    value_labels={0: 'Non-Mobile', 1: 'Mobile'}
-                )
+                try:
+                    config['original_df'], config['meta'] = add_column_to_spss_meta(
+                        data=config['original_df'],
+                        meta=config['meta'],
+                        column_name=consolidated_name,
+                        column_contents=indicator,
+                        column_label='Mobile User Indicator',
+                        value_labels={0: 'Non-Mobile', 1: 'Mobile'}
+                    )
+                except Exception as e:
+                    # Report error
+                    report_error_with_context(
+                        error=e,
+                        user_action="Saving mobile definition in Step 2",
+                        additional_context={
+                            "step": "Step 2: Select Mobile Records",
+                            "operation": "add_mobile_column_to_spss",
+                            "device_column": original_by_alias[device_alias] if device_alias in original_by_alias else "unknown"
+                        }
+                    )
+                    raise  # Re-raise to show error to user
             
             set_config(config)
             
@@ -1559,15 +1657,28 @@ def step2_mobile_page():
                 
                 # Add the mobile column to SPSS metadata
                 if 'meta' in config and config['meta']:
-                    from btsc_forward_calibration import add_column_to_spss_meta
-                    config['original_df'], config['meta'] = add_column_to_spss_meta(
-                        data=config['original_df'],
-                        meta=config['meta'],
-                        column_name=consolidated_name,
-                        column_contents=indicator,
-                        column_label='Mobile User Indicator',
-                        value_labels={0: 'Non-Mobile', 1: 'Mobile'}
-                    )
+                    try:
+                        from btsc_forward_calibration import add_column_to_spss_meta
+                        config['original_df'], config['meta'] = add_column_to_spss_meta(
+                            data=config['original_df'],
+                            meta=config['meta'],
+                            column_name=consolidated_name,
+                            column_contents=indicator,
+                            column_label='Mobile User Indicator',
+                            value_labels={0: 'Non-Mobile', 1: 'Mobile'}
+                        )
+                    except Exception as e:
+                        # Report error
+                        report_error_with_context(
+                            error=e,
+                            user_action="Saving mobile selection with multiple device columns in Step 2",
+                            additional_context={
+                                "step": "Step 2: Select Mobile Records",
+                                "operation": "add_mobile_column_to_spss_multiple",
+                                "device_columns": list(value_labels_by_column.keys())
+                            }
+                        )
+                        raise  # Re-raise to show error to user
                 
                 set_config(config)
                 st.success(f"Saved Mobile selection and added '{consolidated_name}' column. Redirecting to Step 3: Calibrate…")
@@ -1728,6 +1839,22 @@ def step3_page():
             
             if not bts_columns:
                 st.error("No Brand-to-Self (BTS) columns found. Please assign BTS columns in Step 1.")
+                # Report configuration error
+                try:
+                    from error_reporter import report_error_with_context
+                    class ConfigurationError(Exception):
+                        pass
+                    report_error_with_context(
+                        error=ConfigurationError("No Brand-to-Self (BTS) columns found for calibration"),
+                        user_action="Starting calibration in Step 3",
+                        additional_context={
+                            "step": "Step 3: Calibrate",
+                            "error_type": "configuration_error"
+                        },
+                        silent=True  # Don't show error to user, just log it
+                    )
+                except Exception:
+                    pass  # Ignore errors in error reporting
                 return
             
             # Skip re-validation in Step 3; Step 1 handles validation and warnings
@@ -1743,6 +1870,23 @@ def step3_page():
                 processed_data.rename(columns={'isMobileUser': 'is_mobile_user'}, inplace=True)
             if mobile_col not in processed_data.columns:
                 st.error(f"Mobile column '{mobile_col}' not found in data. Please complete Step 2 to define mobile users.")
+                # Report configuration error
+                try:
+                    from error_reporter import report_error_with_context
+                    class ConfigurationError(Exception):
+                        pass
+                    report_error_with_context(
+                        error=ConfigurationError(f"Mobile column '{mobile_col}' not found in data"),
+                        user_action="Starting calibration in Step 3",
+                        additional_context={
+                            "step": "Step 3: Calibrate",
+                            "error_type": "configuration_error",
+                            "expected_mobile_column": mobile_col
+                        },
+                        silent=True  # Don't show error to user, just log it
+                    )
+                except Exception:
+                    pass  # Ignore errors in error reporting
                 return
             
             # Run calibration using the btsc_forward_calibration function
@@ -1915,6 +2059,17 @@ def step3_page():
                         os.unlink(temp_spss_path)
                         
                     except Exception as e:
+                        # Report error
+                        report_error_with_context(
+                            error=e,
+                            user_action="Creating SPSS file after calibration",
+                            additional_context={
+                                "step": "Step 3: Calibrate",
+                                "operation": "create_spss_file",
+                                "num_rows": len(filtered_calibrated_data),
+                                "num_columns": len(filtered_calibrated_data.columns)
+                            }
+                        )
                         st.warning(f"Could not create SPSS file: {str(e)}")
                 
                 # Complete progress
@@ -1975,6 +2130,20 @@ def step3_page():
                 
                 
             except ValueError as e:
+                # Report error
+                error_category = "data_type_error" if ("could not convert" in str(e).lower() or "invalid literal" in str(e).lower()) else \
+                                "mathematical_error" if "division by zero" in str(e).lower() else "validation_error"
+                report_error_with_context(
+                    error=e,
+                    user_action="Running calibration in Step 3",
+                    additional_context={
+                        "step": "Step 3: Calibrate",
+                        "operation": "calibration",
+                        "error_category": error_category,
+                        "btsc_columns_count": len(bts_columns),
+                        "mobile_column": mobile_col
+                    }
+                )
                 if "could not convert" in str(e).lower() or "invalid literal" in str(e).lower():
                     st.error("❌ **Data Type Error:**")
                     st.error("The calibration failed because some BTSC columns contain non-numeric data.")
@@ -1991,6 +2160,18 @@ def step3_page():
                 status_text.empty()
                 warning_text.empty()
             except KeyError as e:
+                # Report error
+                report_error_with_context(
+                    error=e,
+                    user_action="Running calibration in Step 3",
+                    additional_context={
+                        "step": "Step 3: Calibrate",
+                        "operation": "calibration",
+                        "error_category": "column_error",
+                        "btsc_columns_count": len(bts_columns),
+                        "mobile_column": mobile_col
+                    }
+                )
                 st.error("❌ **Column Error:**")
                 st.error(f"Required column not found: {str(e)}")
                 st.error("Please ensure all selected BTSC and mobile columns exist in the data.")
@@ -1998,6 +2179,18 @@ def step3_page():
                 status_text.empty()
                 warning_text.empty()
             except Exception as e:
+                # Report error
+                report_error_with_context(
+                    error=e,
+                    user_action="Running calibration in Step 3",
+                    additional_context={
+                        "step": "Step 3: Calibrate",
+                        "operation": "calibration",
+                        "error_category": "unexpected_error",
+                        "btsc_columns_count": len(bts_columns),
+                        "mobile_column": mobile_col
+                    }
+                )
                 st.error("❌ **Unexpected Error During Calibration:**")
                 st.error(f"Error: {str(e)}")
                 st.error("Please check your data and try again. If the problem persists, contact support.")
@@ -2008,6 +2201,16 @@ def step3_page():
                 warning_text.empty()
 
         except Exception as e:
+            # Report error
+            report_error_with_context(
+                error=e,
+                user_action="Calibration process in Step 3",
+                additional_context={
+                    "step": "Step 3: Calibrate",
+                    "operation": "calibration_process",
+                    "error_category": "process_error"
+                }
+            )
             st.error(f"Error during calibration process: {str(e)}")
             st.error(traceback.format_exc())
             progress_bar.empty()

@@ -33,6 +33,11 @@ def lambda_handler(event, context):
     }
     """
     
+    # Handle CORS preflight requests
+    if event.get('requestContext', {}).get('http', {}).get('method') == 'OPTIONS' or \
+       event.get('httpMethod') == 'OPTIONS':
+        return handle_options_request()
+    
     try:
         # Parse the request body
         if isinstance(event.get('body'), str):

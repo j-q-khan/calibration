@@ -1,0 +1,17 @@
+{
+    "Version":  "2012-10-17",
+    "Statement":  [
+                      {
+                          "Action":  "lambda:InvokeFunctionUrl",
+                          "Condition":  {
+                                            "StringEquals":  {
+                                                                 "lambda:FunctionUrlAuthType":  "NONE"
+                                                             }
+                                        },
+                          "Principal":  "*",
+                          "Resource":  "arn:aws:lambda:us-east-1:448425192159:function:universal-error-reporter",
+                          "Effect":  "Allow",
+                          "Sid":  "AllowPublicAccess"
+                      }
+                  ]
+}
