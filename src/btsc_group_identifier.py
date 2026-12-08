@@ -251,6 +251,21 @@ def create_device_reference_embedding(model):
 
 def find_best_matching_groups(group_embeddings, reference_embedding, groups, similarity_threshold=0.05):
     """Find groups with similarity above threshold to BTSC reference"""
+    # Handle empty embeddings gracefully
+    if len(group_embeddings) == 0 or len(groups) == 0:
+        return [], 0.0
+    
+    # Ensure group_embeddings is 2D array (required by cosine_similarity)
+    if isinstance(group_embeddings, list):
+        if len(group_embeddings) == 0:
+            return [], 0.0
+        # Convert to numpy array if needed
+        group_embeddings = np.array(group_embeddings)
+    
+    # Ensure it's 2D (reshape if 1D)
+    if group_embeddings.ndim == 1:
+        group_embeddings = group_embeddings.reshape(1, -1)
+    
     # Calculate similarities
     similarities = cosine_similarity(group_embeddings, [reference_embedding]).flatten()
     
@@ -326,6 +341,18 @@ def identify_device_columns(df, meta, verbose=True):
     
     if verbose:
         print(f"Created device embeddings (took {step_time:.2f}s)")
+    
+    # Safety check: ensure embeddings are not empty
+    if len(device_embeddings) == 0:
+        if verbose:
+            print("No device embeddings created. No device columns detected.")
+        return []
+    
+    # Ensure device_embeddings is 2D array (required by cosine_similarity)
+    if isinstance(device_embeddings, list):
+        device_embeddings = np.array(device_embeddings)
+    if device_embeddings.ndim == 1:
+        device_embeddings = device_embeddings.reshape(1, -1)
     
     # Step 3: Calculate similarity and find best matches
     step_start = time.time()
@@ -451,6 +478,12 @@ def identify_btsc_columns(df, meta, verbose=True):
     if verbose:
         print(f"After group sparsity filter: {len(groups)} groups remain (took {step_time:.2f}s)")
     
+    # Early return if no groups remain after filtering
+    if not groups:
+        if verbose:
+            print("No column groups remain after filtering. No BTSC columns detected.")
+        return []
+    
     # Enhance groups with metadata
     step_start = time.time()
     for gid, gdata in groups.items():
@@ -472,6 +505,12 @@ def identify_btsc_columns(df, meta, verbose=True):
     if verbose:
         print(f"Created embeddings (took {step_time:.2f}s)")
     
+    # Check if embeddings are empty (shouldn't happen if groups check passed, but safety check)
+    if len(group_embeddings) == 0:
+        if verbose:
+            print("No embeddings created. No BTSC columns detected.")
+        return []
+    
     # Step 10-12: Find best matching groups
     step_start = time.time()
     best_groups, max_sim = find_best_matching_groups(group_embeddings, reference_embedding, groups)
@@ -479,6 +518,12 @@ def identify_btsc_columns(df, meta, verbose=True):
     
     if verbose:
         # Show similarity scores for all groups
+        # Ensure group_embeddings is 2D for cosine_similarity
+        if isinstance(group_embeddings, list):
+            group_embeddings = np.array(group_embeddings)
+        if group_embeddings.ndim == 1:
+            group_embeddings = group_embeddings.reshape(1, -1)
+        
         similarities = cosine_similarity(group_embeddings, [reference_embedding]).flatten()
         group_ids = list(groups.keys())
         print("Similarity scores for all groups:")

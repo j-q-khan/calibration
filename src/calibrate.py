@@ -547,6 +547,42 @@ def step1_page():
     # Check if file is uploaded in session state
     if not check_file_upload():
         return
+    
+    # BTSC Starting Points Configuration
+    st.markdown("### BTSC Calibration Starting Points")
+    st.markdown("Configure the starting points for BTSC calibration. These values determine the baseline for mobile and desktop device calibration.")
+    
+    col1, col2 = st.columns(2)
+    with col1:
+        # Initialize mobile_starting_point in config if not exists, default to 43
+        if 'mobile_starting_point' not in config:
+            config['mobile_starting_point'] = 43.0
+        mobile_starting_point = st.number_input(
+            "Mobile Starting Point",
+            min_value=0.0,
+            max_value=100.0,
+            value=float(config.get('mobile_starting_point', 43.0)),
+            step=1.0,
+            help="The BTSC starting point for mobile device users (default: 43)"
+        )
+        config['mobile_starting_point'] = mobile_starting_point
+    
+    with col2:
+        # Initialize desktop_starting_point in config if not exists, default to 25
+        if 'desktop_starting_point' not in config:
+            config['desktop_starting_point'] = 25.0
+        desktop_starting_point = st.number_input(
+            "Desktop Starting Point",
+            min_value=0.0,
+            max_value=100.0,
+            value=float(config.get('desktop_starting_point', 25.0)),
+            step=1.0,
+            help="The BTSC starting point for desktop device users (default: 25)"
+        )
+        config['desktop_starting_point'] = desktop_starting_point
+    
+    # Save starting points to config immediately (so they persist even before Save button)
+    set_config(config)
 
     # Reset recoding state when in Step 1
     if 'recoding_state' in st.session_state:
@@ -1725,13 +1761,18 @@ def step3_page():
                 # Run calibration
                 status_text.text("Running calibration algorithm...")
                 progress_bar.progress(50)
+                
+                # Get starting points from config (with defaults if not set)
+                mobile_starting_point = config.get('mobile_starting_point', 43.0)
+                desktop_starting_point = config.get('desktop_starting_point', 25.0)
+                
                 calibrated_data, calibrated_meta = run_calibration(
                     data=processed_data,
                     meta=original_meta,
                     btsc_cols=bts_columns,
                     is_mobile_col=mobile_col,
-                    mobile_starting_point=43,  # Default mobile starting point
-                    desktop_starting_point=25   # Default desktop starting point
+                    mobile_starting_point=mobile_starting_point,
+                    desktop_starting_point=desktop_starting_point
                 )
                 
                 # Continue with processing

@@ -115,7 +115,7 @@ def run_calibration(data, meta, btsc_cols:list[str], is_mobile_col:str, mobile_s
     data_out = data.copy()
     data = data.copy()
     data['btsc_starting_point'] = desktop_starting_point
-    data.loc[data[is_mobile_col], 'btsc_starting_point'] = mobile_starting_point
+    data.loc[data[is_mobile_col].astype(bool), 'btsc_starting_point'] = mobile_starting_point
 
     calibration_maps = mappers(data.btsc_starting_point.unique())
     for col in btsc_cols:
