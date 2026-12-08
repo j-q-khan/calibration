@@ -62,6 +62,16 @@ from btsc_group_identifier import identify_columns
 # Import error reporting
 from error_reporter import report_error_with_context
 
+# Usage tracking (shared with the other apps): AppUsage.dbo.usage_event on RWDEVSQL02.
+# All tracking code lives in https://github.com/j-q-khan/app-usage-tracking
+sys.path.insert(0, r"D:\application\application-management\usage_tracking")
+import usage_log
+USAGE_APP = "Calibrate"
+
+
+def _usage_project():
+    return st.session_state.get('project_folder_name')
+
 # Define the directory to save notes files
 NOTES_DIRECTORY = r"C:\skunkworks\Calibrate"
 
@@ -351,6 +361,7 @@ def run_column_autodetection(df, meta, progress_callback=None):
 def main():
     st.set_page_config(layout="wide", page_title="Calibrate Analysis Tool with Auto-Detection")
     local_css()
+    usage_log.require_user(USAGE_APP)
 
     # Sidebar for navigation
     st.sidebar.title("Navigation")
@@ -365,6 +376,7 @@ def main():
         st.session_state.current_page = "Welcome"
     
     choice = st.sidebar.radio("Go to", pages, index=pages.index(st.session_state.current_page))
+    usage_log.sidebar(USAGE_APP)
 
     # Initialize session state for project info if file is uploaded
     if 'uploaded_file' in st.session_state and st.session_state['uploaded_file']:
@@ -756,8 +768,10 @@ OUTPUTS
                     st.session_state['uploaded_file'] = uploaded_file
                     st.session_state['project_folder_name'] = uploaded_file.name.split('.')[0]
                     st.session_state['notes_folder_path'] = os.path.join(NOTES_DIRECTORY, st.session_state['project_folder_name'])
+                    # Checked before get_config() so we know whether this project was used before
+                    usage_new_project = not os.path.exists(os.path.join(st.session_state['notes_folder_path'], 'config.json'))
                     config = get_config()
-                    
+
                     progress_bar.progress(20)
                     
                     # Determine if this is the first-time upload (no project directory yet)
@@ -922,7 +936,10 @@ OUTPUTS
                     
                     status_text.text("✅ File processing complete!")
                     st.session_state.file_loading_state = "complete"
-                    
+                    usage_log.track(USAGE_APP, "project_loaded", app_object=_usage_project(),
+                                    detail={"file": uploaded_file.name, "new_project": usage_new_project,
+                                            "rows": int(data_frame.shape[0]), "columns": int(data_frame.shape[1])})
+
                     # Clear progress UI and show success
                     progress_placeholder.empty()
                     
@@ -1229,6 +1246,7 @@ def step1_page():
 
     # Save button
     if st.button("Save"):
+        usage_log.track(USAGE_APP, "columns_saved", app_object=_usage_project())
         try:
             # Update metadata from grid edits
             if grid_response is not None and 'data' in grid_response:
@@ -1515,6 +1533,8 @@ def step2_mobile_page():
             )
 
         if st.button("Save Mobile Definition"):
+            usage_log.track(USAGE_APP, "mobile_definition_saved", app_object=_usage_project(),
+                            detail={"method": "device column"})
             mobile_selection['device_columns'] = [original_by_alias[device_alias]]
             mobile_selection['value_labels_by_column'] = {
                 original_by_alias[device_alias]: selected_values
@@ -1655,6 +1675,8 @@ def step2_mobile_page():
         )
         
         if st.button("Save Mobile Selection"):
+            usage_log.track(USAGE_APP, "mobile_definition_saved", app_object=_usage_project(),
+                            detail={"method": "value selection"})
             if selected_items:
                 # Process selected items to extract column-value mappings
                 for item in selected_items:
@@ -2135,6 +2157,14 @@ def step3_page():
                 # Complete progress
                 progress_bar.progress(100)
                 status_text.text("Calibration completed successfully!")
+                # Each successful run auto-downloads the calibrated .sav, so a run is also a download
+                usage_log.track(USAGE_APP, "calibration_run", app_object=_usage_project(),
+                                item_count=int(len(filtered_calibrated_data)),
+                                detail={"rows": int(len(filtered_calibrated_data)),
+                                        "columns": int(len(filtered_calibrated_data.columns)),
+                                        "calibrated_columns": len([c for c in filtered_calibrated_data.columns
+                                                                   if str(c).endswith('_calibrated')]),
+                                        "spss_file_created": bool(spss_data)})
                 
                 st.success("✅ Calibration completed successfully!")
                 
@@ -2193,6 +2223,8 @@ def step3_page():
                 # Report error
                 error_category = "data_type_error" if ("could not convert" in str(e).lower() or "invalid literal" in str(e).lower()) else \
                                 "mathematical_error" if "division by zero" in str(e).lower() else "validation_error"
+                usage_log.track(USAGE_APP, "calibration_failed", app_object=_usage_project(),
+                                detail={"error": type(e).__name__, "category": error_category})
                 report_error_with_context(
                     error=e,
                     user_action="Running calibration in Step 3",
@@ -2239,6 +2271,8 @@ def step3_page():
                 status_text.empty()
                 warning_text.empty()
             except Exception as e:
+                usage_log.track(USAGE_APP, "calibration_failed", app_object=_usage_project(),
+                                detail={"error": type(e).__name__})
                 # Report error
                 report_error_with_context(
                     error=e,

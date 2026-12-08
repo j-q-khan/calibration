@@ -223,3 +223,55 @@ C:\skunkworks\Calibrate\
 - **Memory Management**: Efficient handling of large SPSS files
 - **Caching**: Session state management for improved performance
 
+
+## How it runs on RWDEVSQL02 (DS Portal, port 8662)
+
+| What | Value |
+|---|---|
+| URL | http://10.170.62.52:8662 |
+| App | `src/calibrate_with_autodetect.py` |
+| Launcher | `C:\DSPortal\Start_apps\Calibration.bat` (conda env `calibrate`: Python 3.11, Streamlit 1.50) |
+| Started by | Scheduled Task **`DSPortal - Calibration`** (at boot, runs as `jabran.khan`) |
+| Project files | `C:\skunkworks\Calibrate\<project>\config.json`. The project name is the uploaded `.sav` file name |
+| Repo | https://github.com/j-q-khan/calibration. Moved from Azure DevOps on 2026-12-08; the old remote is kept as `azure` |
+
+Survey data files (`*.sav`) are never committed. A sample respondent file that
+was in the Azure history was removed from every commit before the move to GitHub.
+
+## Usage tracking
+
+Since 2026-12-08 the app asks users to sign in and records what they do, for the
+AA/DS App Usage dashboard (http://10.170.62.52:8740).
+
+**All tracking is handled from the tracking repo,
+[j-q-khan/app-usage-tracking](https://github.com/j-q-khan/app-usage-tracking),**
+deployed at `D:\application\application-management\usage_tracking`. That repo
+owns the sign-in form, the email rule (any `@toluna.com` address), the
+database connection and the `AppUsage.dbo.usage_event` table. This repo only
+decides which actions to log. The `calibrate` conda env needs `pyodbc`
+(installed 2026-12-08).
+
+Users enter their Toluna email and, optionally, a Project ID. The sidebar shows
+who is signed in, lets them change the Project ID, and has **Sign out**. If the
+usage database is unreachable, the app carries on and nothing is recorded.
+
+All events have `app_name = 'Calibrate'`. `app_object` is the project name.
+
+| Event | When | Detail |
+|---|---|---|
+| `login`, `logout`, `project_id_changed` | sign-in form, Sign out, sidebar Project ID | |
+| `project_loaded` | SPSS file loaded on the Welcome page | file, `new_project`, rows, columns |
+| `columns_saved` | Step 1 **Save** | |
+| `mobile_definition_saved` | Step 2 **Save Mobile Definition** / **Save Mobile Selection** | method |
+| `calibration_run` | Step 3 **Calibrate and Download SPSS** succeeded. The calibrated `.sav` downloads automatically, so each run is also a download | `item_count` = rows; columns, calibrated columns |
+| `calibration_failed` | Step 3 calibration raised an error | error type |
+
+The calls are the `usage_log.` lines in `calibrate_with_autodetect.py`. To log a
+new action, add `usage_log.track(USAGE_APP, "<snake_case_event>", app_object=_usage_project())`,
+then list it here and in the tracking repo's README.
+
+**History before tracking.** 61 `project_loaded` events (42 projects, Oct 2025 to
+Nov 2026) were rebuilt from the project folders (folder created; config last
+saved) and credited to `kaushik.gopalam@toluna.com`
+(`session_id = 'backfill-20261208'`). Past calibration runs left no record, so
+runs and rows calibrated count from 2026-12-08.
